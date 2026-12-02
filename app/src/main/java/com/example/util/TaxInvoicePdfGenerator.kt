@@ -41,7 +41,11 @@ object TaxInvoicePdfGenerator {
         profile: BusinessProfile,
         template: InvoiceTemplate = InvoiceTemplate.fromRaw(profile.invoiceTemplate),
     ): Result<File> = runCatching {
-        val normalized = IndianGstCalculator.normalizeInvoice(invoice, sellerState = profile.state)
+        val normalized = IndianGstCalculator.normalizeInvoice(
+            invoice = invoice,
+            sellerState = profile.state,
+            sellerGstin = profile.gstin,
+        )
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val safeInvNo = normalized.invoiceNumber.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "bill" }
         val pdfFile = File(exportDir, "Tax_Invoice_$safeInvNo.pdf")
@@ -166,7 +170,11 @@ object TaxInvoicePdfGenerator {
 
         // Draw every selected invoice on its own crisp A4 page using the active template
         for (rawInvoice in invoices) {
-            val normalized = IndianGstCalculator.normalizeInvoice(rawInvoice, sellerState = profile.state)
+            val normalized = IndianGstCalculator.normalizeInvoice(
+                invoice = rawInvoice,
+                sellerState = profile.state,
+                sellerGstin = profile.gstin,
+            )
             val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber++).create()
             val page = doc.startPage(pageInfo)
             when (template) {

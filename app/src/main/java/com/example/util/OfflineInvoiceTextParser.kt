@@ -2,6 +2,7 @@ package com.example.util
 
 import com.example.model.BillType
 import com.example.model.BulkBillDraft
+import com.example.model.BusinessProfile
 import com.example.model.Invoice
 import com.example.model.InvoiceLineItem
 import com.example.model.InvoiceSource
@@ -316,16 +317,12 @@ object OfflineInvoiceTextParser {
         sellerState: String,
         defaultBillType: BillType,
         pageIndex: Int? = null,
+        sellerGstin: String = "",
     ): List<BulkBillDraft> {
         val cleaned = rawText.replace("\r\n", "\n").replace("\r", "\n").trim()
         if (cleaned.length < 15) return emptyList()
 
-        val sections = if (pageIndex != null) {
-            // Single PDF page or single photo -> treat as one bill section unless clearly multiple TAX INVOICE headers exist
-            splitMultiBillSections(cleaned)
-        } else {
-            splitMultiBillSections(cleaned)
-        }
+        val sections = splitMultiBillSections(cleaned)
 
         val drafts = mutableListOf<BulkBillDraft>()
         sections.forEachIndexed { idx, section ->
@@ -338,6 +335,7 @@ object OfflineInvoiceTextParser {
                 defaultBillType = defaultBillType,
                 fallbackIndex = seqNumber,
                 pageIndex = pageIndex,
+                sellerGstin = sellerGstin,
             )
             if (parsed != null) drafts.add(parsed)
         }
@@ -390,11 +388,17 @@ object OfflineInvoiceTextParser {
         defaultBillType: BillType,
         fallbackIndex: Int,
         pageIndex: Int? = null,
+        sellerGstin: String = "",
     ): BulkBillDraft? {
         val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
         if (lines.isEmpty()) return null
 
         val upperAll = text.uppercase(Locale.US)
+        val cleanSellerGstin = sellerGstin.trim().uppercase(Locale.US)
+
+        // Detect top-header Seller GSTIN (anything appearing BEFORE "Buyer (Bill To)") so we never assign it to Buyer
+        val topHeaderSellerGstin = extractTopSellerGstin(lines)
+        val excludedSellerGstins = setOf(cleanSellerGstin, topHeaderSellerGstin).filter { it.isNotBlank() }.toSet()
 
         // 1. Invoice / Bill Number
         val invoiceNo = extractInvoiceNumber(lines)
@@ -410,17 +414,21 @@ object OfflineInvoiceTextParser {
             else -> defaultBillType
         }
 
-        // 4. GSTINs (if 2+ distinct GSTINs appear, first is typically seller and second is buyer)
-        val gstins = GSTIN_REGEX.findAll(upperAll).map { it.groupValues[1] }.distinct().toList()
-        val buyerGstin = extractLabeledGstin(lines)
-            ?: if (gstins.size >= 2) gstins[1] else gstins.firstOrNull().orEmpty()
+        // 4. Buyer GSTIN strictly from Buyer (Bill To) block, NEVER Seller's GSTIN
+        val allGstins = GSTIN_REGEX.findAll(upperAll).map { it.groupValues[1] }.distinct().toList()
+        val buyerGstin = extractLabeledBuyerGstin(lines, excludedSellerGstins)
+            ?: allGstins.firstOrNull { it !in excludedSellerGstins }.orEmpty()
 
-        // 5. Buyer Name & Address
+        // 5. Buyer Name & Address (left column only, right-side labels stripped)
         val (buyerName, buyerAddress) = extractBuyerNameAndAddress(lines, fallbackIndex)
 
-        // 6. Buyer State
-        val buyerState = extractLabeledState(lines)
-            ?: stateFromGstin(buyerGstin).takeIf { it.isNotBlank() }
+        // 5b. Distinct Consignee (Ship To) block if present on the bill
+        val (consigneeName, consigneeAddress, consigneeState) = extractConsigneeDetails(lines)
+
+        // 6. Buyer State — ALWAYS prioritize Buyer GSTIN first 2 digits (e.g. 09 -> Uttar Pradesh)
+        val buyerState = stateFromGstin(buyerGstin).takeIf { it.isNotBlank() }
+            ?: extractBuyerBlockState(lines)
+            ?: extractLabeledState(lines)
             ?: sellerState
 
         // 7. Vehicle No, E-Way Bill, Mobile, Payment Mode
@@ -437,10 +445,7 @@ object OfflineInvoiceTextParser {
         val hasCgstSgst = upperAll.contains("CGST") || upperAll.contains("SGST") || upperAll.contains("UTGST")
         val detectedGstRate = detectOverallGstRate(lines)
 
-        // 9. Extract line items
-        val extractedItems = extractLineItems(lines, detectedGstRate)
-
-        // 10. Detect summary totals (Taxable Value, Tax Amount, Grand Total)
+        // 9. Detect summary totals first so line item math validation can cross-verify Qty * Rate == Taxable Value
         val summaryGrandTotal = extractSummaryAmount(
             lines,
             listOf("grand total", "invoice total", "net payable", "net amount", "bill amount", "total amount", "payable amount", "total"),
@@ -453,6 +458,9 @@ object OfflineInvoiceTextParser {
             lines,
             listOf("total tax", "igst", "gst amount", "tax amount"),
         )
+
+        // 10. Extract line items with strict Tally/Busy table column separation & math validation
+        val extractedItems = extractLineItems(lines, detectedGstRate, summaryTaxable)
 
         val finalItems = mutableListOf<InvoiceLineItem>()
         if (extractedItems.isNotEmpty()) {
@@ -473,7 +481,7 @@ object OfflineInvoiceTextParser {
                 else -> 0.0
             }
 
-            // Skip completely empty non-invoice cover/summary pages that have no invoice number, no GSTIN, and no amount
+            // Skip completely empty non-invoice cover/summary pages
             if (baseAmount <= 0.0 && buyerGstin.isBlank() && invoiceNo == "BILL-$fallbackIndex") {
                 return null
             }
@@ -482,25 +490,34 @@ object OfflineInvoiceTextParser {
             val fallbackHsn = extractFirstHsn(lines)
             val fallbackQtyUnit = extractFirstQtyUnit(lines)
             val qty = fallbackQtyUnit?.first?.takeIf { it > 0.0 } ?: 1.0
-            val unit = fallbackQtyUnit?.second ?: "PCS"
+            val unit = fallbackQtyUnit?.second ?: "TON"
             val rate = if (baseAmount > 0.0 && qty > 0.0) IndianGstCalculator.round2(baseAmount / qty) else 0.0
 
             finalItems.add(
-                InvoiceLineItem(
-                    description = fallbackDesc.take(150),
-                    hsnSac = fallbackHsn.take(20),
-                    quantity = qty,
-                    rate = rate,
-                    unit = unit.take(20),
-                    gstRate = inferredGst,
+                IndianGstCalculator.validateAndFixLineItemMath(
+                    item = InvoiceLineItem(
+                        description = fallbackDesc.take(150),
+                        hsnSac = fallbackHsn.take(20),
+                        quantity = qty,
+                        rate = rate,
+                        unit = unit.take(20),
+                        gstRate = inferredGst,
+                    ),
+                    extractedTaxableAmount = baseAmount,
+                    summaryTaxable = summaryTaxable,
+                    singleItemInvoice = true,
                 ),
             )
         }
 
+        val sellerCode = IndianGstCalculator.stateCodeFor(sellerState, cleanSellerGstin.ifBlank { topHeaderSellerGstin })
+        val buyerCode = IndianGstCalculator.stateCodeFor(buyerState, buyerGstin)
         val effectiveTaxType = when {
+            finalItems.all { it.gstRate == 0.0 } && !hasIgst && !hasCgstSgst -> TaxType.EXEMPT
+            sellerCode.isNotBlank() && buyerCode.isNotBlank() ->
+                if (sellerCode == buyerCode) TaxType.CGST_SGST else TaxType.IGST
             hasIgst && !hasCgstSgst -> TaxType.IGST
             hasCgstSgst && !hasIgst -> TaxType.CGST_SGST
-            finalItems.all { it.gstRate == 0.0 } -> TaxType.EXEMPT
             else -> IndianGstCalculator.detectTaxType(sellerState, buyerState)
         }
 
@@ -523,6 +540,9 @@ object OfflineInvoiceTextParser {
                 buyerGstin = buyerGstin.take(25),
                 buyerState = buyerState.take(100),
                 buyerMobile = buyerMobile.take(30),
+                consigneeName = consigneeName.take(150),
+                consigneeAddress = consigneeAddress.take(400),
+                consigneeState = consigneeState.take(100),
                 taxType = effectiveTaxType.name,
                 items = finalItems.take(50),
             ),
@@ -600,22 +620,126 @@ object OfflineInvoiceTextParser {
         return null
     }
 
-    private fun extractLabeledGstin(lines: List<String>): String? {
-        var inBuyerBlock = false
+    private fun extractTopSellerGstin(lines: List<String>): String {
         for (line in lines) {
             val lower = line.lowercase(Locale.US)
-            if (lower.contains("buyer") || lower.contains("bill to") || lower.contains("billed to") || lower.contains("party name") || lower.contains("customer")) {
+            if (lower.contains("buyer (bill to)") || lower.contains("buyer(bill to)") || lower.startsWith("buyer") || lower.startsWith("bill to")) {
+                break
+            }
+            val found = GSTIN_REGEX.find(line.uppercase(Locale.US))?.groupValues?.get(1)
+            if (found != null) return found
+        }
+        return ""
+    }
+
+    private fun extractLabeledBuyerGstin(lines: List<String>, excludedSellerGstins: Set<String>): String? {
+        var inBuyerBlock = false
+        for (line in lines) {
+            val leftCol = extractLeftColumn(line)
+            val lower = leftCol.lowercase(Locale.US)
+            if (lower.contains("buyer (bill to)") || lower.contains("buyer(bill to)") || lower.contains("bill to") || lower.contains("billed to") || lower.contains("party name") || lower.contains("customer")) {
                 inBuyerBlock = true
             }
             if (inBuyerBlock) {
-                val found = GSTIN_REGEX.find(line.uppercase(Locale.US))?.groupValues?.get(1)
-                if (found != null) return found
+                val found = GSTIN_REGEX.find(leftCol.uppercase(Locale.US))?.groupValues?.get(1)
+                    ?: GSTIN_REGEX.find(line.uppercase(Locale.US))?.groupValues?.get(1)
+                if (found != null && found !in excludedSellerGstins) return found
             }
-            if (lower.contains("description of goods") || lower.contains("particulars") || lower.contains("hsn/sac")) {
-                break
+            if (lower.contains("consignee") || lower.contains("ship to") || lower.contains("description of goods") || lower.contains("particulars") || lower.contains("hsn/sac")) {
+                if (inBuyerBlock) break
             }
         }
         return null
+    }
+
+    private fun extractBuyerBlockState(lines: List<String>): String? {
+        var inBuyerBlock = false
+        for (line in lines) {
+            val leftCol = extractLeftColumn(line)
+            val lower = leftCol.lowercase(Locale.US)
+            if (lower.contains("buyer (bill to)") || lower.contains("buyer(bill to)") || lower.contains("bill to") || lower.contains("billed to")) {
+                inBuyerBlock = true
+                continue
+            }
+            if (inBuyerBlock) {
+                if (lower.contains("consignee") || lower.contains("ship to") || lower.contains("description of goods") || lower.contains("hsn/sac")) {
+                    break
+                }
+                for (state in IndianGstCalculator.INDIAN_STATES) {
+                    if (leftCol.contains(state, ignoreCase = true)) return state
+                }
+            }
+        }
+        return null
+    }
+
+    private fun extractConsigneeDetails(lines: List<String>): Triple<String, String, String> {
+        val consigneeTriggers = listOf(
+            "consignee (ship to)",
+            "consignee(ship to)",
+            "shipped to / consignee",
+            "shipped to",
+            "consignee",
+            "ship to",
+        )
+        for (i in lines.indices) {
+            val leftCol = extractLeftColumn(lines[i])
+            val lower = leftCol.lowercase(Locale.US)
+            val trigger = consigneeTriggers.firstOrNull { t ->
+                lower.startsWith(t) || lower.contains("$t:")
+            } ?: continue
+
+            val afterColon = leftCol.substringAfter(":", "").trim()
+            val afterTrigger = if (afterColon.isNotBlank()) {
+                afterColon
+            } else {
+                val idx = lower.indexOf(trigger)
+                leftCol.substring(idx + trigger.length).trimStart(':', '-', ' ', '.', ')').trim()
+            }
+            var name = stripRightSideInvoiceLabels(afterTrigger)
+            val addrParts = mutableListOf<String>()
+            var state = ""
+
+            var cursor = i + 1
+            while (cursor < lines.size && cursor <= i + 4) {
+                val nextLeft = stripRightSideInvoiceLabels(extractLeftColumn(lines[cursor]))
+                val nextLower = nextLeft.lowercase(Locale.US)
+                if (nextLeft.isBlank() ||
+                    nextLower.startsWith("sr") ||
+                    nextLower.startsWith("sl") ||
+                    nextLower.startsWith("description") ||
+                    nextLower.startsWith("particulars") ||
+                    nextLower.startsWith("hsn") ||
+                    nextLower.startsWith("place of supply")
+                ) {
+                    break
+                }
+                if (GSTIN_REGEX.containsMatchIn(nextLeft.uppercase(Locale.US))) {
+                    cursor++
+                    continue
+                }
+                IndianGstCalculator.INDIAN_STATES.firstOrNull { st ->
+                    nextLeft.contains(st, ignoreCase = true)
+                }?.let { matchedState ->
+                    if (state.isBlank()) state = matchedState
+                }
+                if (name.isBlank()) {
+                    name = nextLeft
+                } else {
+                    addrParts.add(nextLeft)
+                }
+                cursor++
+            }
+            if (name.isNotBlank()) {
+                return Triple(name, addrParts.joinToString(", "), state)
+            }
+        }
+        return Triple("", "", "")
+    }
+
+    private fun extractLeftColumn(line: String): String {
+        val pipeSplit = line.substringBefore("||").trim()
+        return stripRightSideInvoiceLabels(pipeSplit)
     }
 
     private fun extractBuyerNameAndAddress(lines: List<String>, fallbackIndex: Int): Pair<String, String> {
@@ -633,38 +757,50 @@ object OfflineInvoiceTextParser {
             "m/s",
         )
         for (i in lines.indices) {
-            val line = lines[i]
-            val lower = line.lowercase(Locale.US)
+            val leftLine = extractLeftColumn(lines[i])
+            val lower = leftLine.lowercase(Locale.US)
+            // Skip right-column "Buyer's Order No."
+            if (lower.startsWith("buyer's order") || lower.startsWith("buyers order")) continue
+
             val trigger = buyerTriggers.firstOrNull { t ->
                 lower.startsWith(t) || lower.contains("$t:") || lower.contains("$t ")
             } ?: continue
 
-            val afterColon = line.substringAfter(":", "").trim()
+            val afterColon = leftLine.substringAfter(":", "").trim()
             val afterTrigger = if (afterColon.isNotBlank()) {
                 afterColon
             } else {
                 val idx = lower.indexOf(trigger)
-                line.substring(idx + trigger.length).trimStart(':', '-', ' ', '.', ')').trim()
+                leftLine.substring(idx + trigger.length).trimStart(':', '-', ' ', '.', ')').trim()
             }
 
-            // Strip trailing unrelated columns (like "Invoice No..." on the same horizontal OCR row)
             val cleanedInline = stripRightSideInvoiceLabels(afterTrigger)
             var name = cleanedInline
             val addrParts = mutableListOf<String>()
 
             var cursor = i + 1
-            while (cursor < lines.size && cursor <= i + 4) {
-                val nextLine = stripRightSideInvoiceLabels(lines[cursor])
+            while (cursor < lines.size && cursor <= i + 5) {
+                val nextLine = extractLeftColumn(lines[cursor])
                 val nextLower = nextLine.lowercase(Locale.US)
                 if (nextLine.isBlank() ||
                     nextLower.startsWith("gstin") ||
                     nextLower.startsWith("state") ||
+                    nextLower.startsWith("sr") ||
                     nextLower.startsWith("sl") ||
                     nextLower.startsWith("description") ||
                     nextLower.startsWith("consignee") ||
+                    nextLower.startsWith("ship to") ||
+                    nextLower.startsWith("shipped to") ||
                     nextLower.startsWith("item")
                 ) {
                     break
+                }
+                if (GSTIN_REGEX.containsMatchIn(nextLine.uppercase(Locale.US))) {
+                    break
+                }
+                if (MOBILE_REGEX.matches(nextLine.replace(Regex("""[^\d]"""), ""))) {
+                    cursor++
+                    continue
                 }
                 if (name.isBlank()) {
                     name = nextLine
@@ -681,24 +817,30 @@ object OfflineInvoiceTextParser {
     }
 
     private fun stripRightSideInvoiceLabels(text: String): String {
+        val beforeSep = text.substringBefore("||")
         val cutMarkers = listOf(
-            "invoice no", "dated", "delivery note", "mode/terms", "buyer's order",
-            "dispatch doc", "dispatched through", "terms of delivery", "eway bill", "e-way",
+            "invoice no", "dated", "delivery note date", "delivery note", "mode/terms",
+            "buyer's order", "buyers order", "order no", "dispatched document", "dispatch doc",
+            "dispatched through", "terms of delivery", "destination", "eway bill", "e-way",
+            "vehicle number", "vehicle no", "motor vehicle", "place of supply", " date",
         )
-        val lower = text.lowercase(Locale.US)
-        var end = text.length
+        val lower = beforeSep.lowercase(Locale.US)
+        var end = beforeSep.length
         for (marker in cutMarkers) {
             val pos = lower.indexOf(marker)
-            if (pos in 2 until end) end = pos
+            if (pos in 0 until end) {
+                // If the entire string starts with a right-side label, return empty!
+                if (pos == 0) return ""
+                end = pos
+            }
         }
-        return text.substring(0, end).trim(' ', '|', '-', ':')
+        return beforeSep.substring(0, end).trim(' ', '|', '-', ':', ',')
     }
 
     private fun extractLabeledState(lines: List<String>): String? {
         val stateLines = lines.filter {
             it.contains("state", ignoreCase = true) || it.contains("place of supply", ignoreCase = true)
         }
-        // Prefer the last matching state line (buyer state comes after seller state on standard invoices)
         for (line in stateLines.reversed()) {
             for (state in IndianGstCalculator.INDIAN_STATES) {
                 if (line.contains(state, ignoreCase = true)) return state
@@ -787,83 +929,218 @@ object OfflineInvoiceTextParser {
         return if (v in 0.0..40.0) v else null
     }
 
-    private fun extractLineItems(lines: List<String>, defaultGstRate: Double): List<InvoiceLineItem> {
+    private fun extractLineItems(
+        lines: List<String>,
+        defaultGstRate: Double,
+        summaryTaxable: Double = 0.0,
+    ): List<InvoiceLineItem> {
         val items = mutableListOf<InvoiceLineItem>()
         val skipKeywords = listOf(
             "subtotal", "sub total", "grand total", "total amount", "round off", "rounding",
             "igst", "cgst", "sgst", "utgst", "taxable value", "amount chargeable", "declaration",
             "bank details", "a/c no", "ifsc", "authorised signatory", "receiver", "description of goods",
-            "hsn/sac", "sl no", "sr no", "s.no",
+            "hsn/sac", "sl no", "sr no", "s.no", "our bank", "account no", "pan card",
         )
 
-        for (line in lines) {
+        // Pattern A: Tally/Busy GST Tax Invoice row where Qty, Rate, Unit(per), Amount are separate columns:
+        // e.g. "1.  20mm Grit  251710  43.995  730.00  TON  32,116.35"
+        val tallyRowRegex = Regex(
+            """^(?:\d{1,2}\s*[.)\-:]?\s+)?(.+?)\s+(\d{4,8})\s+(\d+(?:,\d{3})*(?:\.\d+)?)\s+(\d+(?:,\d{3})*(?:\.\d+)?)\s+($UNIT_PATTERN)\s+(?:₹|Rs\.?)?\s*(\d+(?:,\d{2,3})*(?:\.\d+)?)$""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        for (rawLine in lines) {
+            val line = rawLine.replace("||", " ").replace(Regex("""\s{2,}"""), " ").trim()
             val lower = line.lowercase(Locale.US)
             if (skipKeywords.any { lower.contains(it) }) continue
 
-            val qtyMatch = QTY_UNIT_REGEX.find(line) ?: continue
-            val qty = parseNum(qtyMatch.groupValues[1])
-            if (qty <= 0.0) continue
-            val unit = normalizeUnit(qtyMatch.groupValues[2])
-
-            // Description is generally the text before HSN or before Qty
-            val beforeQty = line.substring(0, qtyMatch.range.first).trim()
-            val afterQty = line.substring(qtyMatch.range.last + 1).trim()
-
-            // Extract optional 4-8 digit HSN code before qty
-            val hsnMatch = Regex("""\b(\d{4,8})\b""").findAll(beforeQty).lastOrNull()
-            val hsn = hsnMatch?.groupValues?.get(1).orEmpty()
-
-            var desc = beforeQty
-            if (hsnMatch != null) {
-                desc = desc.removeRange(hsnMatch.range).trim()
+            // First try strict Tally/Busy column pattern: Desc | HSN | Qty | Rate | Unit | Amount
+            val tallyMatch = tallyRowRegex.matchEntire(line)
+            if (tallyMatch != null) {
+                val rawDesc = tallyMatch.groupValues[1].trim()
+                val hsn = tallyMatch.groupValues[2].trim()
+                val qty = parseNum(tallyMatch.groupValues[3])
+                val rate = parseNum(tallyMatch.groupValues[4])
+                val unit = normalizeUnit(tallyMatch.groupValues[5])
+                val amount = parseNum(tallyMatch.groupValues[6])
+                val gstInLine = extractGstPercentFromText(line) ?: defaultGstRate
+                if (rawDesc.length >= 2 && qty > 0.0) {
+                    val validated = IndianGstCalculator.validateAndFixLineItemMath(
+                        item = InvoiceLineItem(
+                            description = rawDesc,
+                            hsnSac = hsn,
+                            quantity = qty,
+                            rate = rate,
+                            unit = unit,
+                            gstRate = gstInLine.coerceIn(0.0, 100.0),
+                        ),
+                        extractedTaxableAmount = amount,
+                        summaryTaxable = summaryTaxable,
+                        singleItemInvoice = false,
+                    )
+                    items.add(validated)
+                    continue
+                }
             }
-            // Strip leading row index like "1.", "1)", "01 "
-            desc = desc.replace(Regex("""^\d{1,2}\s*[.):\-]?\s+"""), "").trim()
-            if (desc.length < 2) continue
 
-            // Extract numeric values after quantity (typically Rate and/or Amount)
-            val afterNumbers = NUMBER_TOKEN_REGEX.findAll(afterQty)
+            // Fallback Pattern B: Line containing a unit token (either "Qty Unit Rate Amount" OR "Qty Rate Unit Amount")
+            val unitMatch = Regex("""\b($UNIT_PATTERN)\b""", RegexOption.IGNORE_CASE).find(line) ?: continue
+            val unit = normalizeUnit(unitMatch.groupValues[1])
+            val beforeUnit = line.substring(0, unitMatch.range.first).trim()
+            val afterUnit = line.substring(unitMatch.range.last + 1).trim()
+
+            // Find optional 4-8 digit HSN in beforeUnit
+            val hsnMatch = Regex("""\b(\d{4,8})\b""").findAll(beforeUnit).firstOrNull { m ->
+                // Make sure HSN isn't a decimal number like 43.995
+                val start = m.range.first
+                val end = m.range.last + 1
+                val prevIsDot = start > 0 && beforeUnit[start - 1] == '.'
+                val nextIsDot = end < beforeUnit.length && beforeUnit[end] == '.'
+                !prevIsDot && !nextIsDot
+            }
+            val hsn = hsnMatch?.groupValues?.get(1).orEmpty()
+            val afterHsnBeforeUnit = if (hsnMatch != null) beforeUnit.substring(hsnMatch.range.last + 1).trim() else beforeUnit
+            val numsBeforeUnit = NUMBER_TOKEN_REGEX.findAll(afterHsnBeforeUnit)
+                .map { parseNum(it.groupValues[1]) }
+                .filter { it > 0.0 }
+                .toList()
+            val numsAfterUnit = NUMBER_TOKEN_REGEX.findAll(afterUnit)
                 .map { parseNum(it.groupValues[1]) }
                 .filter { it > 0.0 }
                 .toList()
 
+            val qty: Double
+            val rate: Double
+            val extractedAmount: Double
+            when {
+                // Case: "... HSN  Qty  Rate  UNIT  Amount" (e.g. 251710 43.995 730.00 TON 32116.35)
+                numsBeforeUnit.size >= 2 && numsAfterUnit.isNotEmpty() -> {
+                    qty = numsBeforeUnit[numsBeforeUnit.size - 2]
+                    rate = numsBeforeUnit.last()
+                    extractedAmount = numsAfterUnit.last()
+                }
+                // Case: "... HSN  Qty  UNIT  Rate  Amount" (e.g. 251710 43.995 TON 730.00 32116.35)
+                numsBeforeUnit.size == 1 && numsAfterUnit.size >= 2 -> {
+                    qty = numsBeforeUnit.first()
+                    rate = numsAfterUnit.first()
+                    extractedAmount = numsAfterUnit.last()
+                }
+                // Case: "... Qty UNIT Rate" (e.g. WhatsApp order "20mm grit 3.10 ton rate 730")
+                numsBeforeUnit.isNotEmpty() && numsAfterUnit.size == 1 -> {
+                    qty = numsBeforeUnit.last()
+                    rate = numsAfterUnit.first()
+                    extractedAmount = 0.0
+                }
+                else -> continue
+            }
+
+            if (qty <= 0.0 || rate <= 0.0) continue
+
+            // Description is strictly the text BEFORE HSN (or before the numeric columns)
+            val rawDesc = if (hsnMatch != null) {
+                beforeUnit.substring(0, hsnMatch.range.first).trim()
+            } else {
+                beforeUnit.replace(Regex("""(?:\d+(?:,\d{3})*(?:\.\d+)?\s*)+$"""), "").trim()
+            }
+            val cleanedDesc = IndianGstCalculator.cleanItemDescription(rawDesc, hsn, qty)
+            if (cleanedDesc.length < 2) continue
+
             val gstInLine = extractGstPercentFromText(line) ?: defaultGstRate
+            val validated = IndianGstCalculator.validateAndFixLineItemMath(
+                item = InvoiceLineItem(
+                    description = cleanedDesc,
+                    hsnSac = hsn.take(20),
+                    quantity = qty,
+                    rate = rate,
+                    unit = unit,
+                    gstRate = gstInLine.coerceIn(0.0, 100.0),
+                ),
+                extractedTaxableAmount = extractedAmount,
+                summaryTaxable = summaryTaxable,
+                singleItemInvoice = false,
+            )
+            items.add(validated)
+        }
 
-            val rate = when {
-                afterNumbers.size >= 2 -> {
-                    // Check if first * qty ~= last (rate & amount pair)
-                    val first = afterNumbers.first()
-                    val last = afterNumbers.last()
-                    if (abs(first * qty - last) <= maxOf(5.0, last * 0.05)) {
-                        first
-                    } else if (abs(afterNumbers[0] * qty - afterNumbers[1]) <= maxOf(5.0, afterNumbers[1] * 0.05)) {
-                        afterNumbers[0]
-                    } else {
-                        first
-                    }
-                }
-                afterNumbers.size == 1 -> {
-                    val onlyVal = afterNumbers.first()
-                    // Heuristic: if qty > 1 and onlyVal looks like line total vs unit rate, keep as unit rate if reasonable
-                    onlyVal
-                }
-                else -> 0.0
-            }
-
-            if (rate > 0.0) {
-                items.add(
-                    InvoiceLineItem(
-                        description = desc.take(150),
-                        hsnSac = hsn.take(20),
-                        quantity = qty,
-                        rate = rate,
-                        unit = unit,
-                        gstRate = gstInLine.coerceIn(0.0, 100.0),
-                    ),
-                )
-            }
+        // If exactly 1 item was extracted and summaryTaxable is available, run one final validation pass
+        if (items.size == 1 && summaryTaxable > 0.0) {
+            items[0] = IndianGstCalculator.validateAndFixLineItemMath(
+                item = items[0],
+                extractedTaxableAmount = summaryTaxable,
+                summaryTaxable = summaryTaxable,
+                singleItemInvoice = true,
+            )
         }
         return items
+    }
+
+    /**
+     * Extracts the Seller's BusinessProfile details (Company Name, Address, City, State, GSTIN,
+     * Mobile, Email, Bank Name, Account No, IFSC, PAN) from OCR text of a sample bill.
+     */
+    fun extractSellerProfile(rawText: String): BusinessProfile {
+        val lines = rawText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val topHeaderLines = mutableListOf<String>()
+        for (line in lines) {
+            val left = extractLeftColumn(line)
+            val lower = left.lowercase(Locale.US)
+            if (lower.contains("buyer (bill to)") || lower.contains("buyer(bill to)") || lower.startsWith("bill to") || lower.contains("description of goods")) {
+                break
+            }
+            if (left.isNotBlank() && !lower.equals("tax invoice") && !lower.equals("purchase bill")) {
+                topHeaderLines.add(left)
+            }
+        }
+
+        val sellerGstin = extractTopSellerGstin(lines)
+        val companyName = topHeaderLines.firstOrNull { l ->
+            val low = l.lowercase(Locale.US)
+            !low.startsWith("gstin") && !low.startsWith("mobile") && !low.startsWith("email") && !low.startsWith("state") && !low.startsWith("city") && l.length >= 3
+        }.orEmpty()
+
+        val addressLines = topHeaderLines.dropWhile { it == companyName }.filter { l ->
+            val low = l.lowercase(Locale.US)
+            !low.startsWith("gstin") && !low.startsWith("mobile") && !low.startsWith("phone") &&
+                !low.startsWith("email") && !low.startsWith("state") && !low.startsWith("city") &&
+                !GSTIN_REGEX.containsMatchIn(l.uppercase(Locale.US))
+        }
+        val city = topHeaderLines.firstOrNull { it.contains("city", ignoreCase = true) }
+            ?.substringAfter(":", "")?.trim().orEmpty()
+        val state = stateFromGstin(sellerGstin).ifBlank {
+            topHeaderLines.firstOrNull { it.contains("state", ignoreCase = true) }
+                ?.let { l -> IndianGstCalculator.INDIAN_STATES.firstOrNull { l.contains(it, ignoreCase = true) } }
+                .orEmpty()
+        }
+        val email = Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""")
+            .find(topHeaderLines.joinToString(" "))?.value.orEmpty()
+        val mobile = topHeaderLines.firstNotNullOfOrNull { MOBILE_REGEX.find(it)?.groupValues?.get(1) }.orEmpty()
+
+        // Bank & PAN from footer
+        val bankName = extractLabeledValue(lines, listOf("our bank", "bank name", "bank"))
+            .substringBefore("||").trim()
+        val accountNo = extractLabeledValue(lines, listOf("account no.", "account no", "a/c no.", "a/c no", "a/c"))
+            .replace(Regex("""[^0-9A-Za-z]"""), "").take(25)
+        val ifscCode = Regex("""\b([A-Z]{4}0[A-Z0-9]{6})\b""")
+            .find(rawText.uppercase(Locale.US))?.groupValues?.get(1).orEmpty()
+        val panNo = Regex("""\b([A-Z]{5}\d{4}[A-Z])\b""")
+            .find(
+                lines.filter { it.contains("pan", ignoreCase = true) }.joinToString(" ").uppercase(Locale.US),
+            )?.groupValues?.get(1)
+            ?: sellerGstin.takeIf { it.length >= 12 }?.substring(2, 12).orEmpty()
+
+        return BusinessProfile(
+            companyName = companyName.take(120),
+            address = addressLines.take(3).joinToString(", ").take(300),
+            city = city.take(80),
+            state = state.ifBlank { "Rajasthan" },
+            email = email.take(100),
+            gstin = sellerGstin,
+            mobile = mobile,
+            bankName = bankName.take(120),
+            accountNo = accountNo,
+            ifscCode = ifscCode,
+            panNo = panNo,
+        )
     }
 
     private fun extractSummaryAmount(lines: List<String>, labels: List<String>): Double {

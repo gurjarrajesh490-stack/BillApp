@@ -59,8 +59,12 @@ fun TaxInvoiceSheet(
     signatureBitmap: ImageBitmap?,
     modifier: Modifier = Modifier,
 ) {
-    val normalized = remember(invoice, profile.state) {
-        IndianGstCalculator.normalizeInvoice(invoice, sellerState = profile.state)
+    val normalized = remember(invoice, profile.state, profile.gstin) {
+        IndianGstCalculator.normalizeInvoice(
+            invoice = invoice,
+            sellerState = profile.state,
+            sellerGstin = profile.gstin,
+        )
     }
     val hsnSummaries = remember(normalized) { IndianGstCalculator.buildHsnSummaries(normalized) }
     val taxType = TaxType.fromRaw(normalized.taxType)

@@ -217,16 +217,22 @@ object IndianGstCalculator {
         return cleanStateName(raw, invoice.buyerGstin)
     }
 
+    /**
+     * Place of Supply under Indian GST (Bill-To / Ship-To rules):
+     * Always derived from Buyer's GSTIN (first 2 digits) or Buyer's State — NOT overridden by Seller's state.
+     */
     fun resolvePlaceOfSupply(invoice: Invoice, sellerState: String = ""): String {
-        val shipState = resolveShippingState(invoice, sellerState)
-        val gstinForCode = if (invoice.consigneeState.isBlank() ||
-            cleanStateName(invoice.consigneeState).equals(cleanStateName(invoice.buyerState, invoice.buyerGstin), ignoreCase = true)
-        ) {
+        val buyerStateFromGstin = stateNameFromGstin(invoice.buyerGstin)
+        val effectiveState = buyerStateFromGstin
+            .ifBlank { cleanStateName(invoice.buyerState, invoice.buyerGstin) }
+            .ifBlank { cleanStateName(invoice.consigneeState) }
+            .ifBlank { cleanStateName(sellerState) }
+        val gstinForCode = if (buyerStateFromGstin.isNotBlank() || invoice.buyerGstin.isNotBlank()) {
             invoice.buyerGstin
         } else {
             ""
         }
-        return formatStateWithCode(shipState, gstinForCode)
+        return formatStateWithCode(effectiveState, gstinForCode)
     }
 
     fun detectTaxType(sellerState: String, buyerState: String): TaxType {
@@ -242,43 +248,131 @@ object IndianGstCalculator {
     }
 
     /**
+     * Strips stray serial numbers / merged numeric columns from item descriptions and enforces
+     * math consistency: |qty * rate - extractedTaxableAmount| < 5.0.
+     * Auto-corrects Qty / Rate / Amount column shifts common in Tally/Busy invoice OCR & AI scans.
+     */
+    fun validateAndFixLineItemMath(
+        item: InvoiceLineItem,
+        extractedTaxableAmount: Double = 0.0,
+        summaryTaxable: Double = 0.0,
+        singleItemInvoice: Boolean = false,
+    ): InvoiceLineItem {
+        val cleanedDesc = cleanItemDescription(item.description, item.hsnSac, item.quantity)
+        var qty = item.quantity.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+        var rate = item.rate.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        val targetTaxable = when {
+            extractedTaxableAmount.isFinite() && extractedTaxableAmount > 0.0 -> extractedTaxableAmount
+            singleItemInvoice && summaryTaxable.isFinite() && summaryTaxable > 0.0 -> summaryTaxable
+            else -> 0.0
+        }
+
+        if (targetTaxable > 0.0 && qty > 0.0) {
+            val productDiff = abs((qty * rate) - targetTaxable)
+            if (productDiff >= 5.0) {
+                when {
+                    // Case 1: Rate and Taxable Amount columns were swapped (rate holds total, targetTaxable holds unit rate)
+                    rate > targetTaxable && abs((qty * targetTaxable) - rate) < 5.0 -> {
+                        rate = round2(targetTaxable)
+                    }
+                    // Case 2: Amount column was mistakenly copied into Rate column
+                    abs(rate - targetTaxable) < 5.0 && abs(qty - 1.0) > 0.01 -> {
+                        rate = round2(targetTaxable / qty)
+                    }
+                    // Case 3: Qty and Rate were swapped while targetTaxable matches — keep as-is only if product matches (already checked),
+                    // otherwise recompute per-unit rate from extractedTaxableAmount / qty so qty * rate == taxableAmount
+                    else -> {
+                        val derivedRate = round2(targetTaxable / qty)
+                        if (derivedRate > 0.0 && abs((qty * derivedRate) - targetTaxable) < 5.0) {
+                            rate = derivedRate
+                        }
+                    }
+                }
+            }
+        } else if (targetTaxable > 0.0 && qty <= 0.0 && rate > 0.0) {
+            qty = round3(targetTaxable / rate)
+        }
+
+        return item.copy(
+            description = cleanedDesc.ifBlank { item.description.trim() }.take(150),
+            quantity = round3(qty.coerceAtLeast(0.0)),
+            rate = round2(rate.coerceAtLeast(0.0)),
+        )
+    }
+
+    fun cleanItemDescription(rawDesc: String, hsnSac: String = "", qty: Double = 0.0): String {
+        var desc = rawDesc.trim()
+        // Strip leading serial number like "1.", "1)", "01 ", "1 - " (but keep item specs like "20mm Grit" or "10mm Rodi")
+        desc = desc.replace(Regex("""^\d{1,2}\s*[.)\-:]\s*"""), "")
+        desc = desc.replace(Regex("""^\d{1,2}\s+(?=[A-Za-z0-9]{2,})"""), "")
+        // Strip accidentally merged trailing HSN code or decimal quantity
+        if (hsnSac.length in 4..8) {
+            desc = desc.replace(Regex("""\s+\b${Regex.escape(hsnSac)}\b.*$"""), "")
+        }
+        if (qty > 0.0) {
+            val qtyStr3 = formatQtyFixed3(qty)
+            val qtyStr = formatQty(qty)
+            desc = desc.replace(Regex("""\s+(?:${Regex.escape(qtyStr3)}|${Regex.escape(qtyStr)})(?:\s+[A-Za-z]{1,6})?\s*$"""), "")
+        }
+        return desc.replace(Regex("""\s{2,}"""), " ").trim(' ', '-', '|', ':')
+    }
+
+    /**
      * Automatically normalizes any new, saved, or restored invoice so that:
-     * 1. Buyer GSTIN / Address / State are filled from GSTIN prefix or matching saved Party when missing.
-     * 2. Shipped To / Consignee Address and State always fall back to Billing Address when blank.
-     * 3. Exact decimal weights (e.g. 3.10 Ton) are preserved without scaling.
-     * 4. Tax type (IGST vs CGST+SGST) and GST breakup (taxable, CGST, SGST, IGST, total, words) are complete.
+     * 1. Buyer GSTIN / Address / State are filled cleanly, deriving State directly from Buyer GSTIN first 2 digits.
+     * 2. Place of Supply uses Buyer State; GST type is automatically IGST if Seller State Code != Buyer State Code, else CGST+SGST.
+     * 3. Distinct Consignee (Ship To) details are preserved untouched; fallback to Billing Address triggers ONLY when blank.
+     * 4. Exact decimal weights (e.g. 3.10 Ton, 43.995 Ton) are preserved without scaling.
      */
     fun normalizeInvoice(
         invoice: Invoice,
         sellerState: String = "",
         parties: List<Party> = emptyList(),
+        sellerGstin: String = "",
     ): Invoice {
         val matchedParty = parties.firstOrNull { party ->
             (invoice.buyerGstin.isNotBlank() && party.gstin.equals(invoice.buyerGstin, ignoreCase = true)) ||
                 (invoice.buyerName.isNotBlank() && party.name.trim().equals(invoice.buyerName.trim(), ignoreCase = true))
         }
 
-        val resolvedBuyerGstin = invoice.buyerGstin.trim().uppercase(Locale.US)
-            .ifBlank { matchedParty?.gstin?.trim()?.uppercase(Locale.US).orEmpty() }
+        val cleanSellerGstin = sellerGstin.trim().uppercase(Locale.US)
+        val rawBuyerGstin = invoice.buyerGstin.trim().uppercase(Locale.US)
+        val safeBuyerGstin = if (cleanSellerGstin.isNotBlank() && rawBuyerGstin == cleanSellerGstin) {
+            ""
+        } else {
+            rawBuyerGstin
+        }
+        val resolvedBuyerGstin = safeBuyerGstin
+            .ifBlank {
+                matchedParty?.gstin?.trim()?.uppercase(Locale.US)
+                    ?.takeIf { cleanSellerGstin.isBlank() || it != cleanSellerGstin }
+                    .orEmpty()
+            }
+
         val resolvedBuyerAddress = invoice.buyerAddress.trim()
             .ifBlank { matchedParty?.address?.trim().orEmpty() }
         val resolvedBuyerCityPin = invoice.buyerCityPin.trim()
             .ifBlank { matchedParty?.cityPin?.trim().orEmpty() }
         val resolvedBuyerMobile = invoice.buyerMobile.trim()
             .ifBlank { matchedParty?.mobile?.trim().orEmpty() }
-        val resolvedBuyerState = cleanStateName(
-            stateName = invoice.buyerState.trim()
-                .ifBlank { matchedParty?.state?.trim().orEmpty() }
-                .ifBlank { stateNameFromGstin(resolvedBuyerGstin) }
-                .ifBlank { sellerState.trim() },
-            gstin = resolvedBuyerGstin,
-        )
+
+        // Always prioritize Buyer GSTIN 2-digit prefix for Buyer State (e.g. "09" -> "Uttar Pradesh")
+        val stateFromBuyerGstin = stateNameFromGstin(resolvedBuyerGstin)
+        val resolvedBuyerState = stateFromBuyerGstin.ifBlank {
+            cleanStateName(
+                stateName = invoice.buyerState.trim()
+                    .ifBlank { matchedParty?.state?.trim().orEmpty() }
+                    .ifBlank { sellerState.trim() },
+                gstin = resolvedBuyerGstin,
+            )
+        }
 
         val billingFullAddr = listOf(resolvedBuyerAddress, resolvedBuyerCityPin)
             .filter { it.isNotBlank() }
             .distinct()
             .joinToString(", ")
 
+        // Only fall back to Billing Address when Consignee fields are genuinely blank
         val resolvedConsigneeName = invoice.consigneeName.trim()
             .ifBlank { matchedParty?.consigneeName?.trim().orEmpty() }
             .ifBlank { invoice.buyerName.trim() }
@@ -289,13 +383,21 @@ object IndianGstCalculator {
             stateName = invoice.consigneeState.trim()
                 .ifBlank { matchedParty?.consigneeState?.trim().orEmpty() }
                 .ifBlank { resolvedBuyerState },
-            gstin = if (invoice.consigneeState.isBlank()) resolvedBuyerGstin else "",
+            gstin = if (invoice.consigneeState.isBlank() && resolvedConsigneeName.equals(invoice.buyerName.trim(), ignoreCase = true)) {
+                resolvedBuyerGstin
+            } else {
+                ""
+            },
         )
 
         val rawTaxType = TaxType.fromRaw(invoice.taxType)
         val hasAnyPositiveGstRate = invoice.items.any { it.gstRate > 0.0 }
+        val sellerStateCode = stateCodeFor(sellerState, cleanSellerGstin)
+        val buyerStateCode = stateCodeFor(resolvedBuyerState, resolvedBuyerGstin)
         val resolvedTaxType = when {
             rawTaxType == TaxType.EXEMPT && !hasAnyPositiveGstRate -> TaxType.EXEMPT
+            sellerStateCode.isNotBlank() && buyerStateCode.isNotBlank() && hasAnyPositiveGstRate ->
+                if (sellerStateCode == buyerStateCode) TaxType.CGST_SGST else TaxType.IGST
             invoice.taxType.isBlank() || (hasAnyPositiveGstRate && invoice.totalTax <= 0.0) ->
                 detectTaxType(sellerState, resolvedBuyerState)
             else -> rawTaxType
@@ -313,8 +415,10 @@ object IndianGstCalculator {
             taxType = resolvedTaxType.name,
         )
 
+        val taxTypeChanged = !invoice.taxType.equals(resolvedTaxType.name, ignoreCase = true)
         val missingTaxBreakup = normalizedBase.items.isNotEmpty() && (
-            normalizedBase.grandTotal <= 0.0 ||
+            taxTypeChanged ||
+                normalizedBase.grandTotal <= 0.0 ||
                 normalizedBase.taxableValue <= 0.0 ||
                 normalizedBase.amountInWords.isBlank() ||
                 (hasAnyPositiveGstRate && resolvedTaxType != TaxType.EXEMPT && normalizedBase.totalTax <= 0.0) ||

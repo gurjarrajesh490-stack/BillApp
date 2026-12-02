@@ -80,4 +80,6 @@
     <string name="settings_quick_bulk_pdf">Party-Wise Bulk PDF Export</string>
     <string name="settings_quick_bulk_upload">Bulk Upload Old Bills</string>
     <string name="shipping_same_as_billing">Same as Billing Address</string>
+    <string name="settings_autofill_profile_button">✨ Auto-fill Business Profile from Sample Bill</string>
+    <string name="settings_autofill_profile_hint">Pick any photo of your own GST bill to auto-fill Firm Name, Address, GSTIN, Bank, IFSC &amp; PAN without changing your Logo or Signature.</string>
 </resources>

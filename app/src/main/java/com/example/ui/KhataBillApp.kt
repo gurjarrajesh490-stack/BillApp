@@ -516,6 +516,9 @@ fun KhataBillApp(
                             onBackupData = triggerBackupData,
                             onRestoreBackup = triggerRestoreBackup,
                             onOpenTemplates = { subScreen = SubScreen.InvoiceTemplates() },
+                            onScanSampleBillForProfile = { uri ->
+                                viewModel.extractBusinessProfileFromSampleBill(context, uri)
+                            },
                         )
                     }
                 }

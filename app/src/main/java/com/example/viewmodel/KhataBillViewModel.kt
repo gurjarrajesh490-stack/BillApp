@@ -100,22 +100,69 @@ class KhataBillViewModel(
         pastedText: String = "",
         billType: BillType = BillType.SALE,
     ): Result<Invoice> {
+        val sellerState = currentSellerState()
+        val sellerGstin = currentSellerGstin()
         val result = aiBillExtractor.extractSingleOrderForAutoFill(
             context = context,
             imageUri = imageUri,
             pastedText = pastedText,
-            sellerState = currentSellerState(),
+            sellerState = sellerState,
             defaultBillType = billType,
+            sellerGstin = sellerGstin,
         )
         return result.map { extracted ->
+            // Keep Consignee (Ship To) untouched if blank so the Editor knows whether the scanned
+            // bill had a distinct Consignee vs should check "Same as Billing Address".
             val currentParties = (partiesState.value as? UiState.Success)?.data ?: emptyList()
-            IndianGstCalculator.normalizeInvoice(
-                invoice = extracted,
-                sellerState = currentSellerState(),
-                parties = currentParties,
+            val cleanSellerGstin = sellerGstin.trim().uppercase()
+            val rawBuyerGstin = extracted.buyerGstin.trim().uppercase()
+            val safeBuyerGstin = if (cleanSellerGstin.isNotBlank() && rawBuyerGstin == cleanSellerGstin) {
+                ""
+            } else {
+                rawBuyerGstin
+            }
+            val matchedParty = currentParties.firstOrNull { party ->
+                (safeBuyerGstin.isNotBlank() && party.gstin.equals(safeBuyerGstin, ignoreCase = true)) ||
+                    (extracted.buyerName.isNotBlank() && party.name.trim().equals(extracted.buyerName.trim(), ignoreCase = true))
+            }
+            val finalBuyerGstin = safeBuyerGstin.ifBlank {
+                matchedParty?.gstin?.trim()?.uppercase()
+                    ?.takeIf { cleanSellerGstin.isBlank() || it != cleanSellerGstin }
+                    .orEmpty()
+            }
+            val finalBuyerState = IndianGstCalculator.stateNameFromGstin(finalBuyerGstin).ifBlank {
+                IndianGstCalculator.cleanStateName(
+                    extracted.buyerState.ifBlank { matchedParty?.state.orEmpty() },
+                    finalBuyerGstin,
+                )
+            }
+            val sellerStateCode = IndianGstCalculator.stateCodeFor(sellerState, cleanSellerGstin)
+            val buyerStateCode = IndianGstCalculator.stateCodeFor(finalBuyerState, finalBuyerGstin)
+            val hasPositiveGst = extracted.items.any { it.gstRate > 0.0 }
+            val resolvedTaxType = when {
+                sellerStateCode.isNotBlank() && buyerStateCode.isNotBlank() && hasPositiveGst ->
+                    if (sellerStateCode == buyerStateCode) com.example.model.TaxType.CGST_SGST else com.example.model.TaxType.IGST
+                finalBuyerState.isNotBlank() && hasPositiveGst ->
+                    IndianGstCalculator.detectTaxType(sellerState, finalBuyerState)
+                else -> com.example.model.TaxType.fromRaw(extracted.taxType)
+            }
+            IndianGstCalculator.recalculateInvoice(
+                extracted.copy(
+                    buyerGstin = finalBuyerGstin,
+                    buyerAddress = extracted.buyerAddress.ifBlank { matchedParty?.address.orEmpty() },
+                    buyerCityPin = extracted.buyerCityPin.ifBlank { matchedParty?.cityPin.orEmpty() },
+                    buyerMobile = extracted.buyerMobile.ifBlank { matchedParty?.mobile.orEmpty() },
+                    buyerState = finalBuyerState,
+                    taxType = resolvedTaxType.name,
+                ),
             )
         }
     }
+
+    suspend fun extractBusinessProfileFromSampleBill(
+        context: Context,
+        uri: Uri,
+    ): Result<BusinessProfile> = aiBillExtractor.extractSellerProfileFromImageUri(context, uri)
 
     fun consumeSnackbar() {
         _snackbarMessage.value = null
@@ -131,12 +178,27 @@ class KhataBillViewModel(
     private fun currentSellerState(): String =
         (profileState.value as? UiState.Success)?.data?.state?.takeIf { it.isNotBlank() } ?: "Rajasthan"
 
+    private fun currentSellerGstin(): String =
+        (profileState.value as? UiState.Success)?.data?.gstin?.trim().orEmpty()
+
     // --- PROFILE ACTIONS ---
 
     fun saveProfile(profile: BusinessProfile, onDone: () -> Unit = {}) {
         viewModelScope.launch {
             _busy.value = true
-            val result = repository.saveProfile(currentUserId, profile)
+            val existing = (profileState.value as? UiState.Success)?.data
+            val existingName = existing?.companyName?.trim().orEmpty()
+            val incomingName = profile.companyName.trim()
+            val safeCompanyName = if (
+                (incomingName.isBlank() || incomingName.equals("My Business", ignoreCase = true)) &&
+                existingName.isNotBlank() &&
+                !existingName.equals("My Business", ignoreCase = true)
+            ) {
+                existingName
+            } else {
+                incomingName.ifBlank { existingName.ifBlank { "My Business" } }
+            }
+            val result = repository.saveProfile(currentUserId, profile.copy(companyName = safeCompanyName))
             _busy.value = false
             result.onSuccess {
                 _snackbarMessage.value = "Business profile saved"
@@ -445,6 +507,7 @@ class KhataBillViewModel(
         if (uris.isEmpty()) return
         viewModelScope.launch {
             val sellerState = currentSellerState()
+            val sellerGstin = currentSellerGstin()
             val defaultType = _bulkState.value.defaultBillType
             val errors = mutableListOf<String>()
             val added = mutableListOf<BulkBillDraft>()
@@ -468,6 +531,7 @@ class KhataBillViewModel(
                     fileName = fileName,
                     sellerState = sellerState,
                     defaultBillType = defaultType,
+                    sellerGstin = sellerGstin,
                 )
                 result.onSuccess { drafts -> added.addAll(drafts) }
                     .onFailure { err -> errors.add("$fileName: ${err.localizedMessage ?: "Failed"}") }
@@ -491,6 +555,7 @@ class KhataBillViewModel(
         if (uris.isEmpty()) return
         viewModelScope.launch {
             val sellerState = currentSellerState()
+            val sellerGstin = currentSellerGstin()
             val defaultType = _bulkState.value.defaultBillType
             val errors = mutableListOf<String>()
             val added = mutableListOf<BulkBillDraft>()
@@ -513,7 +578,7 @@ class KhataBillViewModel(
 
                 when {
                     mime.startsWith("image/") || lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg") || lowerName.endsWith(".png") || lowerName.endsWith(".webp") -> {
-                        aiBillExtractor.extractFromImageUri(context, uri, fileName, sellerState, defaultType)
+                        aiBillExtractor.extractFromImageUri(context, uri, fileName, sellerState, defaultType, sellerGstin)
                             .onSuccess { added.addAll(it) }
                             .onFailure { errors.add("$fileName: ${it.localizedMessage ?: "Image parse failed"}") }
                     }
@@ -524,6 +589,7 @@ class KhataBillViewModel(
                             fileName = fileName,
                             sellerState = sellerState,
                             defaultBillType = defaultType,
+                            sellerGstin = sellerGstin,
                             onProgress = { msg ->
                                 _bulkState.update { it.copy(progressMessage = msg) }
                             },
@@ -545,7 +611,7 @@ class KhataBillViewModel(
                             if (deterministic.isNotEmpty()) {
                                 added.addAll(deterministic)
                             } else {
-                                aiBillExtractor.extractFromArbitraryText(text, fileName, sellerState, defaultType)
+                                aiBillExtractor.extractFromArbitraryText(text, fileName, sellerState, defaultType, sellerGstin)
                                     .onSuccess { added.addAll(it) }
                                     .onFailure { errors.add("$fileName: ${it.localizedMessage ?: "Could not parse format"}") }
                             }
@@ -575,6 +641,7 @@ class KhataBillViewModel(
         }
         viewModelScope.launch {
             val sellerState = currentSellerState()
+            val sellerGstin = currentSellerGstin()
             val defaultType = _bulkState.value.defaultBillType
 
             if (!forceAi) {
@@ -595,7 +662,7 @@ class KhataBillViewModel(
                     progressMessage = "AI is reading your custom bill format...",
                 )
             }
-            val result = aiBillExtractor.extractFromArbitraryText(rawText, "Pasted Text", sellerState, defaultType)
+            val result = aiBillExtractor.extractFromArbitraryText(rawText, "Pasted Text", sellerState, defaultType, sellerGstin)
             result.onSuccess { drafts ->
                 _bulkState.update { state ->
                     state.copy(processing = false, progressMessage = "", queue = state.queue + drafts)

@@ -60,6 +60,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -68,7 +69,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
@@ -109,8 +112,12 @@ fun ProfilePartiesScreen(
     onBackupData: () -> Unit = {},
     onRestoreBackup: () -> Unit = {},
     onOpenTemplates: () -> Unit = {},
+    onScanSampleBillForProfile: suspend (Uri) -> Result<BusinessProfile> = {
+        Result.failure(UnsupportedOperationException("Sample bill scan unavailable"))
+    },
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var selectedTab by remember { mutableStateOf(0) } // 0 = Business Profile, 1 = Parties
     val currentProfile = (profileState as? UiState.Success)?.data
     val parties = (partiesState as? UiState.Success)?.data ?: emptyList()
@@ -174,6 +181,41 @@ fun ProfilePartiesScreen(
         onResult = { uri ->
             if (uri != null) {
                 encodeCompressedImageBase64(context, uri, maxSize = 280)?.let { signatureBase64 = it }
+            }
+        },
+    )
+
+    var isScanningSampleBill by remember { mutableStateOf(false) }
+    var sampleBillStatusMessage by remember { mutableStateOf<String?>(null) }
+
+    val sampleBillProfilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri ->
+            if (uri != null) {
+                scope.launch {
+                    isScanningSampleBill = true
+                    sampleBillStatusMessage = null
+                    val result = onScanSampleBillForProfile(uri)
+                    isScanningSampleBill = false
+                    result.onSuccess { extracted ->
+                        if (extracted.companyName.isNotBlank() && !extracted.companyName.equals("My Business", ignoreCase = true)) {
+                            companyName = extracted.companyName
+                        }
+                        if (extracted.address.isNotBlank()) address = extracted.address
+                        if (extracted.city.isNotBlank()) city = extracted.city
+                        if (extracted.state.isNotBlank()) state = extracted.state
+                        if (extracted.gstin.isNotBlank()) gstin = extracted.gstin
+                        if (extracted.mobile.isNotBlank()) mobile = extracted.mobile
+                        if (extracted.email.isNotBlank()) email = extracted.email
+                        if (extracted.bankName.isNotBlank()) bankName = extracted.bankName
+                        if (extracted.accountNo.isNotBlank()) accountNo = extracted.accountNo
+                        if (extracted.ifscCode.isNotBlank()) ifscCode = extracted.ifscCode
+                        if (extracted.panNo.isNotBlank()) panNo = extracted.panNo
+                        sampleBillStatusMessage = "✨ Business & Bank details auto-filled from your sample bill! Review below and tap Save Business Profile."
+                    }.onFailure { err ->
+                        sampleBillStatusMessage = err.localizedMessage ?: "Could not read Seller details from this photo."
+                    }
+                }
             }
         },
     )
@@ -565,6 +607,56 @@ fun ProfilePartiesScreen(
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Seller / Firm Details (Printed on Tax Invoice)", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                        FilledTonalButton(
+                            onClick = {
+                                sampleBillProfilePicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                )
+                            },
+                            enabled = !busy && !isScanningSampleBill,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("settings_autofill_profile_button"),
+                        ) {
+                            if (isScanningSampleBill) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Reading Seller & Bank Details...")
+                            } else {
+                                Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(R.string.settings_autofill_profile_button),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (sampleBillStatusMessage != null) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = sampleBillStatusMessage!!,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(10.dp),
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = stringResource(R.string.settings_autofill_profile_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         OutlinedTextField(companyName, { companyName = it }, label = { Text("Company Name *") }, placeholder = { Text("e.g., SHREE BALAJI TRANSPORT COMPANY") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("profile_company_name"))
                         OutlinedTextField(address, { address = it }, label = { Text("Address") }, modifier = Modifier.fillMaxWidth())
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -604,9 +696,13 @@ fun ProfilePartiesScreen(
 
                 Button(
                     onClick = {
+                        val existingName = currentProfile?.companyName?.trim().orEmpty()
+                        val resolvedCompanyName = companyName.trim().ifBlank {
+                            existingName.ifBlank { "My Business" }
+                        }
                         onSaveProfile(
                             (currentProfile ?: BusinessProfile()).copy(
-                                companyName = companyName.trim().ifBlank { "My Business" },
+                                companyName = resolvedCompanyName,
                                 address = address.trim(),
                                 city = city.trim(),
                                 state = state.trim().ifBlank { "Rajasthan" },

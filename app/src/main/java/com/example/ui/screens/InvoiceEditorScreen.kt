@@ -129,18 +129,23 @@ fun InvoiceEditorScreen(
     var buyerState by remember { mutableStateOf(initialInvoice?.buyerState ?: initialCustomer?.state ?: "") }
     var buyerMobile by remember { mutableStateOf(initialInvoice?.buyerMobile ?: initialCustomer?.mobile ?: "") }
 
-    // Consignee (Ship To) — "Same as Billing Address" checked by default unless separate shipping address exists
+    // Consignee (Ship To) — "Same as Billing Address" checked by default unless separate shipping address/name/state exists
     val initBillingCombined = listOf(buyerAddress, buyerCityPin).filter { it.isNotBlank() }.joinToString(", ")
     val initShipAddrRaw = initialInvoice?.consigneeAddress ?: initialCustomer?.consigneeAddress ?: ""
     val initShipNameRaw = initialInvoice?.consigneeName ?: initialCustomer?.consigneeName ?: ""
-    val hasDistinctInitialShipping = initShipAddrRaw.isNotBlank() &&
-        !initShipAddrRaw.trim().equals(initBillingCombined.trim(), ignoreCase = true) &&
-        !initShipAddrRaw.trim().equals(buyerAddress.trim(), ignoreCase = true)
+    val initShipStateRaw = initialInvoice?.consigneeState ?: initialCustomer?.consigneeState ?: ""
+    val hasDistinctInitialShipping =
+        (initShipNameRaw.isNotBlank() && !initShipNameRaw.trim().equals(buyerName.trim(), ignoreCase = true)) ||
+            (initShipAddrRaw.isNotBlank() &&
+                !initShipAddrRaw.trim().equals(initBillingCombined.trim(), ignoreCase = true) &&
+                !initShipAddrRaw.trim().equals(buyerAddress.trim(), ignoreCase = true)) ||
+            (initShipStateRaw.isNotBlank() && buyerState.isNotBlank() &&
+                !IndianGstCalculator.cleanStateName(initShipStateRaw).equals(IndianGstCalculator.cleanStateName(buyerState, buyerGstin), ignoreCase = true))
 
     var sameAsBillingAddress by remember { mutableStateOf(!hasDistinctInitialShipping) }
     var consigneeName by remember { mutableStateOf(initShipNameRaw) }
     var consigneeAddress by remember { mutableStateOf(initShipAddrRaw) }
-    var consigneeState by remember { mutableStateOf(initialInvoice?.consigneeState ?: initialCustomer?.consigneeState ?: "") }
+    var consigneeState by remember { mutableStateOf(initShipStateRaw) }
 
     // Dispatch Details
     var showDispatchFields by remember { mutableStateOf(false) }
@@ -487,7 +492,15 @@ fun InvoiceEditorScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = buyerGstin,
-                        onValueChange = { buyerGstin = it.uppercase() },
+                        onValueChange = { raw ->
+                            val upper = raw.uppercase()
+                            buyerGstin = upper
+                            val derived = IndianGstCalculator.stateNameFromGstin(upper)
+                            if (derived.isNotBlank()) {
+                                buyerState = derived
+                                taxType = IndianGstCalculator.detectTaxType(profile.state, derived)
+                            }
+                        },
                         label = { Text("Buyer GSTIN") },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
@@ -555,11 +568,12 @@ fun InvoiceEditorScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
+                            val buyerPos = IndianGstCalculator.formatStateWithCode(buyerState, buyerGstin)
                             Text(
                                 text = if (sameAsBillingAddress) {
-                                    "Auto-filled from Billing Address • Place of Supply: ${IndianGstCalculator.formatStateWithCode(effectiveConsigneeState, buyerGstin).ifBlank { "Auto" }}"
+                                    "Auto-filled from Billing Address • Place of Supply: ${buyerPos.ifBlank { "Auto" }}"
                                 } else {
-                                    "Enter separate Shipped To / Consignee address below"
+                                    "Separate Consignee / Ship To • Place of Supply: ${buyerPos.ifBlank { "Auto" }}"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -964,14 +978,34 @@ fun InvoiceEditorScreen(
                 if (scanned.ewayBillNumber.isNotBlank()) ewayBillNumber = scanned.ewayBillNumber
                 if (scanned.deliveryNote.isNotBlank()) deliveryNote = scanned.deliveryNote
                 if (scanned.paymentMode.isNotBlank()) paymentMode = scanned.paymentMode
+                if (scanned.buyerOrderNo.isNotBlank()) buyerOrderNo = scanned.buyerOrderNo
+                if (scanned.buyerOrderDate.isNotBlank()) buyerOrderDate = scanned.buyerOrderDate
+                if (scanned.dispatchDocNo.isNotBlank()) dispatchDocNo = scanned.dispatchDocNo
+                if (scanned.deliveryNoteDate.isNotBlank()) deliveryNoteDate = scanned.deliveryNoteDate
+                if (scanned.dispatchedThrough.isNotBlank()) dispatchedThrough = scanned.dispatchedThrough
+                if (scanned.destination.isNotBlank()) destination = scanned.destination
+                if (scanned.termsOfDelivery.isNotBlank()) termsOfDelivery = scanned.termsOfDelivery
+
                 if (scanned.buyerName.isNotBlank() && !scanned.buyerName.equals("Scanned Party", ignoreCase = true)) {
                     buyerName = scanned.buyerName
                 }
                 if (scanned.buyerAddress.isNotBlank()) buyerAddress = scanned.buyerAddress
                 if (scanned.buyerCityPin.isNotBlank()) buyerCityPin = scanned.buyerCityPin
-                if (scanned.buyerGstin.isNotBlank()) buyerGstin = scanned.buyerGstin
+
+                // Strictly reject Seller's own GSTIN if ever returned for Buyer
+                val sellerGstinClean = profile.gstin.trim().uppercase()
+                val scannedBuyerGstin = scanned.buyerGstin.trim().uppercase()
+                val safeBuyerGstin = if (sellerGstinClean.isNotBlank() && scannedBuyerGstin == sellerGstinClean) {
+                    ""
+                } else {
+                    scannedBuyerGstin
+                }
+                if (safeBuyerGstin.isNotBlank()) buyerGstin = safeBuyerGstin
                 if (scanned.buyerMobile.isNotBlank()) buyerMobile = scanned.buyerMobile
-                val resolvedState = scanned.buyerState.ifBlank { IndianGstCalculator.stateNameFromGstin(scanned.buyerGstin) }
+
+                // Derive Buyer State directly from first 2 digits of Buyer GSTIN first, then fallback to scanned state
+                val resolvedState = IndianGstCalculator.stateNameFromGstin(safeBuyerGstin)
+                    .ifBlank { IndianGstCalculator.cleanStateName(scanned.buyerState, safeBuyerGstin) }
                 if (resolvedState.isNotBlank()) {
                     buyerState = resolvedState
                     taxType = IndianGstCalculator.detectTaxType(profile.state, resolvedState)
@@ -979,16 +1013,27 @@ fun InvoiceEditorScreen(
                     taxType = TaxType.fromRaw(scanned.taxType)
                 }
 
-                // Only unlock separate Shipping Address if scanned consignee explicitly differs from billing
-                val scannedBilling = listOf(scanned.buyerAddress, scanned.buyerCityPin).filter { it.isNotBlank() }.joinToString(", ")
-                val hasDistinctShip = scanned.consigneeAddress.isNotBlank() &&
-                    !scanned.consigneeAddress.equals(scannedBilling, ignoreCase = true) &&
-                    !scanned.consigneeAddress.equals(scanned.buyerAddress, ignoreCase = true)
+                // Uncheck "Same as Billing Address" whenever a distinct Consignee (Ship To) exists;
+                // only fall back to Billing Address when Consignee is genuinely blank.
+                val scannedBilling = listOf(scanned.buyerAddress, scanned.buyerCityPin)
+                    .filter { it.isNotBlank() }
+                    .joinToString(", ")
+                val hasDistinctShip =
+                    (scanned.consigneeName.isNotBlank() &&
+                        !scanned.consigneeName.trim().equals(scanned.buyerName.trim(), ignoreCase = true)) ||
+                        (scanned.consigneeAddress.isNotBlank() &&
+                            !scanned.consigneeAddress.trim().equals(scannedBilling.trim(), ignoreCase = true) &&
+                            !scanned.consigneeAddress.trim().equals(scanned.buyerAddress.trim(), ignoreCase = true)) ||
+                        (scanned.consigneeState.isNotBlank() && resolvedState.isNotBlank() &&
+                            !IndianGstCalculator.cleanStateName(scanned.consigneeState)
+                                .equals(IndianGstCalculator.cleanStateName(resolvedState, safeBuyerGstin), ignoreCase = true))
+
                 if (hasDistinctShip) {
                     sameAsBillingAddress = false
                     consigneeName = scanned.consigneeName.ifBlank { scanned.buyerName }
                     consigneeAddress = scanned.consigneeAddress
-                    consigneeState = scanned.consigneeState.ifBlank { resolvedState }
+                    consigneeState = IndianGstCalculator.cleanStateName(scanned.consigneeState)
+                        .ifBlank { resolvedState }
                 } else {
                     sameAsBillingAddress = true
                 }
@@ -997,7 +1042,7 @@ fun InvoiceEditorScreen(
                     val recomputed = scanned.items.map { IndianGstCalculator.computeLineItem(it, taxType) }
                     items = recomputed
                 }
-                aiScanBannerMessage = "✨ Auto-filled from AI scan! Review Party, Weight (Ton), Rate & GST before saving."
+                aiScanBannerMessage = "✨ Auto-filled from AI scan! Review Party, Consignee, Weight (Ton), Rate & GST before saving."
                 validationError = null
                 showAiSmartScanDialog = false
             },

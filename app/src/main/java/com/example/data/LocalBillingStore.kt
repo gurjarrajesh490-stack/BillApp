@@ -406,15 +406,42 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                     explicitCounter = bundle.latestInvoiceCounter,
                 )
 
-                // 5. Merge Business Profile
-                val baseProfile = bundle.businessProfile ?: curProfile ?: BusinessProfile(companyName = "My Business")
-                _profile.value = baseProfile.copy(
+                // 5. Merge Business Profile (NEVER overwrite existing saved firm/bank/logo details with default placeholders)
+                val incoming = bundle.businessProfile
+                val existing = curProfile
+                val mergedCompanyName = listOf(
+                    incoming?.companyName?.takeIf { it.isNotBlank() && !it.equals("My Business", ignoreCase = true) },
+                    existing?.companyName?.takeIf { it.isNotBlank() && !it.equals("My Business", ignoreCase = true) },
+                    incoming?.companyName?.takeIf { it.isNotBlank() },
+                    existing?.companyName?.takeIf { it.isNotBlank() },
+                ).firstOrNull().orEmpty().ifBlank { "My Business" }
+
+                _profile.value = (existing ?: incoming ?: BusinessProfile()).copy(
                     id = userId,
                     userId = userId,
-                    companyName = baseProfile.companyName.ifBlank { curProfile?.companyName ?: "My Business" },
-                    state = baseProfile.state.ifBlank { curProfile?.state ?: "Rajasthan" },
+                    companyName = mergedCompanyName,
+                    address = incoming?.address?.ifBlank { existing?.address.orEmpty() } ?: existing?.address.orEmpty(),
+                    city = incoming?.city?.ifBlank { existing?.city.orEmpty() } ?: existing?.city.orEmpty(),
+                    state = incoming?.state?.ifBlank { existing?.state.orEmpty() }?.ifBlank { "Rajasthan" }
+                        ?: existing?.state?.ifBlank { "Rajasthan" } ?: "Rajasthan",
+                    email = incoming?.email?.ifBlank { existing?.email.orEmpty() } ?: existing?.email.orEmpty(),
+                    gstin = incoming?.gstin?.ifBlank { existing?.gstin.orEmpty() } ?: existing?.gstin.orEmpty(),
+                    mobile = incoming?.mobile?.ifBlank { existing?.mobile.orEmpty() } ?: existing?.mobile.orEmpty(),
+                    bankName = incoming?.bankName?.ifBlank { existing?.bankName.orEmpty() } ?: existing?.bankName.orEmpty(),
+                    accountNo = incoming?.accountNo?.ifBlank { existing?.accountNo.orEmpty() } ?: existing?.accountNo.orEmpty(),
+                    ifscCode = incoming?.ifscCode?.ifBlank { existing?.ifscCode.orEmpty() } ?: existing?.ifscCode.orEmpty(),
+                    panNo = incoming?.panNo?.ifBlank { existing?.panNo.orEmpty() } ?: existing?.panNo.orEmpty(),
+                    declaration = incoming?.declaration?.ifBlank { existing?.declaration.orEmpty() }?.ifBlank { BusinessProfile.DEFAULT_DECLARATION }
+                        ?: existing?.declaration?.ifBlank { BusinessProfile.DEFAULT_DECLARATION } ?: BusinessProfile.DEFAULT_DECLARATION,
+                    signatoryName = incoming?.signatoryName?.ifBlank { existing?.signatoryName.orEmpty() }?.ifBlank { "Authorised Signatory" }
+                        ?: existing?.signatoryName?.ifBlank { "Authorised Signatory" } ?: "Authorised Signatory",
+                    invoicePrefix = incoming?.invoicePrefix?.ifBlank { existing?.invoicePrefix.orEmpty() } ?: existing?.invoicePrefix.orEmpty(),
+                    logoBase64 = incoming?.logoBase64?.ifBlank { existing?.logoBase64.orEmpty() } ?: existing?.logoBase64.orEmpty(),
+                    signatureBase64 = incoming?.signatureBase64?.ifBlank { existing?.signatureBase64.orEmpty() } ?: existing?.signatureBase64.orEmpty(),
+                    invoiceTemplate = incoming?.invoiceTemplate?.ifBlank { existing?.invoiceTemplate.orEmpty() }
+                        ?: existing?.invoiceTemplate.orEmpty(),
                     nextInvoiceNumber = nextCounter,
-                    createdAt = curProfile?.createdAt ?: now,
+                    createdAt = existing?.createdAt ?: now,
                     updatedAt = now,
                 )
 
@@ -704,11 +731,13 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                 it.copy(id = it.id.ifBlank { newId() }, userId = OFFLINE_USER_ID, createdAt = now, updatedAt = now)
             }.sortedBy { it.name.lowercase(Locale.US) }
             val sellerState = loadedProfile?.state.orEmpty()
+            val sellerGstin = loadedProfile?.gstin.orEmpty()
             val normalizedInvoices = bundle.invoices.map { rawInv ->
                 IndianGstCalculator.normalizeInvoice(
                     invoice = rawInv,
                     sellerState = sellerState,
                     parties = loadedParties,
+                    sellerGstin = sellerGstin,
                 ).copy(id = rawInv.id.ifBlank { newId() }, userId = OFFLINE_USER_ID, createdAt = now, updatedAt = now)
             }
             _profile.value = loadedProfile
