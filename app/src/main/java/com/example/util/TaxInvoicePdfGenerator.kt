@@ -504,7 +504,7 @@ object TaxInvoicePdfGenerator {
         canvas.drawText("Invoice No:", midX + 6f, y + 13f, regularPaint)
         canvas.drawText(invoice.invoiceNumber, midX + 6f, y + 26f, boldPaint)
         canvas.drawText("Dated", rightSplitX + 6f, y + 13f, regularPaint)
-        canvas.drawText(invoice.invoiceDate, rightSplitX + 6f, y + 26f, boldPaint)
+        canvas.drawText(IndianGstCalculator.formatDisplayDate(invoice.invoiceDate), rightSplitX + 6f, y + 26f, boldPaint)
 
         canvas.drawText("Eway Bill Number", midX + 6f, y + 46f, regularPaint)
         canvas.drawText(invoice.ewayBillNumber, rightSplitX + 6f, y + 46f, regularPaint)
@@ -525,8 +525,7 @@ object TaxInvoicePdfGenerator {
         canvas.drawLine(midX, y, midX, y + partyHeight, borderPaint)
 
         val buyerStateFormatted = IndianGstCalculator.formatStateWithCode(invoice.buyerState, invoice.buyerGstin)
-        val shipName = IndianGstCalculator.resolveShippingName(invoice)
-        val shipAddr = IndianGstCalculator.resolveShippingAddress(invoice)
+        val (shipTitle, shipAddr, shipState) = IndianGstCalculator.resolveConsigneeDisplay(invoice)
         val placeOfSupply = IndianGstCalculator.resolvePlaceOfSupply(invoice, profile.state)
 
         var py = y + 13f
@@ -545,20 +544,20 @@ object TaxInvoicePdfGenerator {
             py += 9.5f
         }
         if (invoice.buyerGstin.isNotBlank()) {
-            canvas.drawText("GSTIN: ${invoice.buyerGstin}", left + 6f, py, boldPaint)
+            canvas.drawText(invoice.buyerGstin, left + 6f, py, boldPaint)
             py += 9.5f
         }
         if (buyerStateFormatted.isNotBlank()) {
-            canvas.drawText("State: $buyerStateFormatted", left + 6f, py, regularPaint)
+            canvas.drawText(buyerStateFormatted.uppercase(Locale.US), left + 6f, py, regularPaint)
             py += 9.5f
         }
         if (invoice.buyerMobile.isNotBlank()) {
-            canvas.drawText("Mobile: ${invoice.buyerMobile}", left + 6f, py, regularPaint)
+            canvas.drawText(invoice.buyerMobile, left + 6f, py, regularPaint)
             py += 10.5f
         }
-        canvas.drawText("Shipped To / Consignee", left + 6f, py, smallPaint)
+        canvas.drawText("Consignee (Ship To)", left + 6f, py, smallPaint)
         py += 10.5f
-        canvas.drawText(shipName.take(40), left + 6f, py, boldPaint)
+        canvas.drawText(shipTitle.take(42), left + 6f, py, boldPaint)
         py += 9.5f
         if (shipAddr.isNotBlank()) {
             wrapText(shipAddr, regularPaint, midX - left - 14f).take(2).forEach {
@@ -566,15 +565,15 @@ object TaxInvoicePdfGenerator {
                 py += 9.5f
             }
         }
-        if (placeOfSupply.isNotBlank() && py <= y + partyHeight - 4f) {
-            canvas.drawText("Place of Supply: $placeOfSupply", left + 6f, py, regularPaint)
+        if (shipState.isNotBlank() && py <= y + partyHeight - 4f) {
+            canvas.drawText(shipState, left + 6f, py, regularPaint)
         }
 
-        val col2X = midX + (right - midX) * 0.50f
-        canvas.drawText("Place of Supply", midX + 6f, y + 16f, smallPaint)
-        canvas.drawText(placeOfSupply.ifBlank { "-" }, midX + 6f, y + 27f, boldPaint)
-        canvas.drawText("Buyer's Order No.", col2X, y + 16f, smallPaint)
-        canvas.drawText(invoice.buyerOrderNo, col2X, y + 27f, regularPaint)
+        val col2X = midX + (right - midX) * 0.52f
+        canvas.drawText("Buyer's Order No.", midX + 6f, y + 16f, smallPaint)
+        canvas.drawText(invoice.buyerOrderNo, midX + 6f, y + 27f, regularPaint)
+        canvas.drawText("Date", col2X, y + 16f, smallPaint)
+        canvas.drawText(invoice.buyerOrderDate, col2X, y + 27f, regularPaint)
 
         canvas.drawText("Dispatched Document No.", midX + 6f, y + 46f, smallPaint)
         canvas.drawText(invoice.dispatchDocNo, midX + 6f, y + 57f, regularPaint)
@@ -589,15 +588,19 @@ object TaxInvoicePdfGenerator {
         canvas.drawText("Terms of Delivery", midX + 6f, y + 106f, smallPaint)
         canvas.drawText(invoice.termsOfDelivery, midX + 6f, y + 117f, regularPaint)
 
+        if (placeOfSupply.isNotBlank()) {
+            canvas.drawText("Place of Supply: $placeOfSupply", midX + 6f, y + 136f, smallPaint)
+        }
+
         y += partyHeight
 
-        // --- SECTION 3: GOODS LINE ITEMS TABLE ---
-        val colSr = left + 28f
-        val colDesc = left + 230f
-        val colHsn = left + 305f
-        val colQty = left + 370f
-        val colRate = left + 432f
-        val colPer = left + 468f
+        // --- SECTION 3: GOODS LINE ITEMS TABLE (Wide Amount column to prevent vertical border overlap) ---
+        val colSr = left + 26f
+        val colDesc = left + 220f
+        val colHsn = left + 292f
+        val colQty = left + 354f
+        val colRate = left + 416f
+        val colPer = left + 452f
 
         val tableHeaderH = 22f
         val tableBodyH = 175f
@@ -678,8 +681,9 @@ object TaxInvoicePdfGenerator {
 
         // --- SECTION 4: AMOUNT IN WORDS + HSN SUMMARY ---
         val hsnSummaries = IndianGstCalculator.buildHsnSummaries(invoice)
-        val wordsAndHsnH = 98f
+        val wordsAndHsnH = 102f
         canvas.drawRect(left, y, right, y + wordsAndHsnH, borderPaint)
+        canvas.drawLine(left, y + 38f, right, y + 38f, borderPaint)
 
         canvas.drawText("Amount Chargeable (in words)", left + 6f, y + 14f, smallPaint)
         canvas.drawText(
@@ -724,8 +728,8 @@ object TaxInvoicePdfGenerator {
         y += bankHeight
 
         // --- SECTION 6: DECLARATION + SIGNATORY ---
-        val footerHeight = 76f
-        val sigSplitX = left + contentWidth * 0.66f
+        val footerHeight = 78f
+        val sigSplitX = left + contentWidth * 0.64f
         canvas.drawRect(left, y, right, y + footerHeight, borderPaint)
         canvas.drawLine(sigSplitX, y, sigSplitX, y + footerHeight, borderPaint)
 
@@ -738,16 +742,22 @@ object TaxInvoicePdfGenerator {
         }
 
         val sigCenterX = (sigSplitX + right) / 2f
-        canvas.drawText("For ${companyName.take(28)}", sigCenterX, y + 15f, boldCenterPaint)
+        val sigHeaderPaint = Paint(boldCenterPaint).apply { textSize = 8.0f }
+        val forLines = wrapText("For $companyName", sigHeaderPaint, right - sigSplitX - 12f).take(2)
+        var sigHeaderY = y + 14f
+        forLines.forEach { line ->
+            canvas.drawText(line, sigCenterX, sigHeaderY, sigHeaderPaint)
+            sigHeaderY += 10f
+        }
 
         val sigBitmap = decodeBase64Bitmap(profile.signatureBase64)
         if (sigBitmap != null) {
-            canvas.drawBitmap(sigBitmap, null, RectF(sigSplitX + 26f, y + 20f, right - 26f, y + 54f), null)
+            canvas.drawBitmap(sigBitmap, null, RectF(sigSplitX + 24f, sigHeaderY, right - 24f, y + footerHeight - 20f), null)
         }
         canvas.drawText(
             profile.signatoryName.ifBlank { "Authorised Signatory" },
             sigCenterX,
-            y + footerHeight - 10f,
+            y + footerHeight - 8f,
             regularCenterPaint,
         )
 

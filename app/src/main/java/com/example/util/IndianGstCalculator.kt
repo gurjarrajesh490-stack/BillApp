@@ -124,6 +124,30 @@ object IndianGstCalculator {
     fun todayFormatted(): String =
         SimpleDateFormat("dd/MM/yyyy", Locale.US).format(Date())
 
+    /**
+     * Normalizes ISO dates like "2026-09-18" into Indian invoice format "18/09/2026"
+     * so dates match classic Indian GST bills and never wrap onto two lines.
+     */
+    fun formatDisplayDate(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val iso = Regex("""^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$""").matchEntire(trimmed)
+        if (iso != null) {
+            val y = iso.groupValues[1]
+            val m = iso.groupValues[2].padStart(2, '0')
+            val d = iso.groupValues[3].padStart(2, '0')
+            return "$d/$m/$y"
+        }
+        val dmy = Regex("""^(\d{1,2})[-.](\d{1,2})[-.](\d{4})$""").matchEntire(trimmed)
+        if (dmy != null) {
+            val d = dmy.groupValues[1].padStart(2, '0')
+            val m = dmy.groupValues[2].padStart(2, '0')
+            val y = dmy.groupValues[3]
+            return "$d/$m/$y"
+        }
+        return trimmed
+    }
+
     fun round2(value: Double): Double =
         (value * 100.0).roundToLong() / 100.0
 
@@ -201,16 +225,80 @@ object IndianGstCalculator {
             .joinToString(", ")
 
     fun resolveShippingName(invoice: Invoice): String =
-        invoice.consigneeName.trim().ifBlank { invoice.buyerName.trim() }
+        resolveConsigneeDisplay(invoice).first
 
-    fun resolveShippingAddress(invoice: Invoice): String {
-        val ship = invoice.consigneeAddress.trim()
-        if (ship.isNotBlank()) return ship
-        return resolveFullBillingAddress(invoice)
+    fun resolveShippingAddress(invoice: Invoice): String =
+        resolveConsigneeDisplay(invoice).second
+
+    /**
+     * Resolves clean (titleName, addressLine, stateLine) for the "Consignee (Ship To)" block:
+     * - If a distinct Consignee name or address exists (e.g. "Technocraft Ventures Limited, Kotputli, Rajasthan"),
+     *   NEVER stamp the Buyer's Name above it.
+     * - If Consignee is blank / identical to Buyer, fall back cleanly to Buyer Name + Billing Address + Buyer State.
+     */
+    fun resolveConsigneeDisplay(invoice: Invoice): Triple<String, String, String> {
+        val buyerName = invoice.buyerName.trim()
+        val billingAddr = resolveFullBillingAddress(invoice)
+        val rawName = invoice.consigneeName.trim()
+        val rawAddr = invoice.consigneeAddress.trim()
+        val rawState = cleanStateName(invoice.consigneeState)
+
+        val isAddrDistinctFromBilling = rawAddr.isNotBlank() &&
+            !rawAddr.equals(billingAddr, ignoreCase = true) &&
+            !rawAddr.equals(invoice.buyerAddress.trim(), ignoreCase = true)
+
+        // Case 1: Consignee address holds a distinct party/site string while consigneeName was blank or defaulted to buyerName
+        if (isAddrDistinctFromBilling && (rawName.isBlank() || rawName.equals(buyerName, ignoreCase = true))) {
+            val (parsedTitle, parsedState) = splitTrailingIndianState(rawAddr)
+            val finalState = rawState.ifBlank { parsedState }
+            return Triple(parsedTitle.ifBlank { rawAddr }, "", finalState)
+        }
+
+        // Case 2: Distinct Consignee Name is explicitly set
+        if (rawName.isNotBlank() && !rawName.equals(buyerName, ignoreCase = true)) {
+            val cleanedAddr = if (rawAddr.equals(rawName, ignoreCase = true)) "" else rawAddr
+            val (addrWithoutState, trailingState) = if (cleanedAddr.isNotBlank()) {
+                splitTrailingIndianState(cleanedAddr)
+            } else {
+                "" to ""
+            }
+            val finalState = rawState.ifBlank { trailingState }
+            val finalAddr = if (finalState.isNotBlank() && addrWithoutState.equals(rawName, ignoreCase = true)) {
+                ""
+            } else if (finalState.isNotBlank() && trailingState.isNotBlank()) {
+                addrWithoutState
+            } else {
+                cleanedAddr
+            }
+            return Triple(rawName, finalAddr, finalState)
+        }
+
+        // Case 3: Same as Billing Address fallback
+        val fallbackState = rawState
+            .ifBlank { cleanStateName(invoice.buyerState, invoice.buyerGstin) }
+            .ifBlank { stateNameFromGstin(invoice.buyerGstin) }
+        return Triple(
+            buyerName,
+            rawAddr.ifBlank { billingAddr },
+            fallbackState,
+        )
+    }
+
+    private fun splitTrailingIndianState(text: String): Pair<String, String> {
+        val parts = text.split(",").map { it.trim() }.filter { it.isNotBlank() }
+        if (parts.size >= 2) {
+            val last = parts.last()
+            val code = stateCodeFor(last)
+            if (code.isNotBlank()) {
+                val stateName = GST_CODE_TO_STATE[code] ?: last
+                return parts.dropLast(1).joinToString(", ") to stateName
+            }
+        }
+        return text to ""
     }
 
     fun resolveShippingState(invoice: Invoice, fallbackState: String = ""): String {
-        val raw = invoice.consigneeState.trim()
+        val raw = resolveConsigneeDisplay(invoice).third
             .ifBlank { invoice.buyerState.trim() }
             .ifBlank { stateNameFromGstin(invoice.buyerGstin) }
             .ifBlank { fallbackState.trim() }
@@ -372,26 +460,51 @@ object IndianGstCalculator {
             .distinct()
             .joinToString(", ")
 
-        // Only fall back to Billing Address when Consignee fields are genuinely blank
-        val resolvedConsigneeName = invoice.consigneeName.trim()
+        // Only fall back to Billing Address when Consignee fields are genuinely blank;
+        // never prepend buyerName above a distinct Consignee address string!
+        val rawConsigneeName = invoice.consigneeName.trim()
             .ifBlank { matchedParty?.consigneeName?.trim().orEmpty() }
-            .ifBlank { invoice.buyerName.trim() }
-        val resolvedConsigneeAddress = invoice.consigneeAddress.trim()
+        val rawConsigneeAddr = invoice.consigneeAddress.trim()
             .ifBlank { matchedParty?.consigneeAddress?.trim().orEmpty() }
-            .ifBlank { billingFullAddr }
-        val resolvedConsigneeState = cleanStateName(
-            stateName = invoice.consigneeState.trim()
-                .ifBlank { matchedParty?.consigneeState?.trim().orEmpty() }
-                .ifBlank { resolvedBuyerState },
-            gstin = if (invoice.consigneeState.isBlank() && resolvedConsigneeName.equals(invoice.buyerName.trim(), ignoreCase = true)) {
-                resolvedBuyerGstin
+        val rawConsigneeState = invoice.consigneeState.trim()
+            .ifBlank { matchedParty?.consigneeState?.trim().orEmpty() }
+
+        val isDistinctConsigneeAddr = rawConsigneeAddr.isNotBlank() &&
+            !rawConsigneeAddr.equals(billingFullAddr, ignoreCase = true) &&
+            !rawConsigneeAddr.equals(resolvedBuyerAddress, ignoreCase = true)
+
+        val resolvedConsigneeName: String
+        val resolvedConsigneeAddress: String
+        val resolvedConsigneeState: String
+        if (isDistinctConsigneeAddr && (rawConsigneeName.isBlank() || rawConsigneeName.equals(invoice.buyerName.trim(), ignoreCase = true))) {
+            val (parsedTitle, parsedState) = splitTrailingIndianState(rawConsigneeAddr)
+            resolvedConsigneeName = parsedTitle.ifBlank { rawConsigneeAddr }
+            resolvedConsigneeAddress = ""
+            resolvedConsigneeState = cleanStateName(rawConsigneeState.ifBlank { parsedState })
+        } else {
+            resolvedConsigneeName = rawConsigneeName.ifBlank { invoice.buyerName.trim() }
+            resolvedConsigneeAddress = rawConsigneeAddr.ifBlank { billingFullAddr }
+            resolvedConsigneeState = cleanStateName(
+                stateName = rawConsigneeState.ifBlank { resolvedBuyerState },
+                gstin = if (rawConsigneeState.isBlank() && resolvedConsigneeName.equals(invoice.buyerName.trim(), ignoreCase = true)) {
+                    resolvedBuyerGstin
+                } else {
+                    ""
+                },
+            )
+        }
+
+        val cleanedItems = invoice.items.map { item ->
+            val cleanedDesc = cleanItemDescription(item.description, item.hsnSac, item.quantity)
+            if (cleanedDesc.isNotBlank() && cleanedDesc != item.description) {
+                item.copy(description = cleanedDesc)
             } else {
-                ""
-            },
-        )
+                item
+            }
+        }
 
         val rawTaxType = TaxType.fromRaw(invoice.taxType)
-        val hasAnyPositiveGstRate = invoice.items.any { it.gstRate > 0.0 }
+        val hasAnyPositiveGstRate = cleanedItems.any { it.gstRate > 0.0 }
         val sellerStateCode = stateCodeFor(sellerState, cleanSellerGstin)
         val buyerStateCode = stateCodeFor(resolvedBuyerState, resolvedBuyerGstin)
         val resolvedTaxType = when {
@@ -404,6 +517,7 @@ object IndianGstCalculator {
         }
 
         val normalizedBase = invoice.copy(
+            invoiceDate = formatDisplayDate(invoice.invoiceDate),
             buyerAddress = resolvedBuyerAddress,
             buyerCityPin = resolvedBuyerCityPin,
             buyerGstin = resolvedBuyerGstin,
@@ -413,6 +527,7 @@ object IndianGstCalculator {
             consigneeAddress = resolvedConsigneeAddress,
             consigneeState = resolvedConsigneeState,
             taxType = resolvedTaxType.name,
+            items = cleanedItems,
         )
 
         val taxTypeChanged = !invoice.taxType.equals(resolvedTaxType.name, ignoreCase = true)
