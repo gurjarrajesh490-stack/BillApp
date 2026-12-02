@@ -16,11 +16,17 @@ import com.example.model.Invoice
 import com.example.model.InvoiceTemplate
 import com.example.model.Party
 import com.example.model.PaymentStatus
+import com.example.model.SavedShippingAddress
+import com.example.model.SavedVehicle
 import com.example.model.StockMovement
 import com.example.model.UiState
 import com.example.util.BackupRestoreManager
 import com.example.util.BulkBillParser
 import com.example.util.IndianGstCalculator
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
+import java.util.UUID
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +80,12 @@ class KhataBillViewModel(
         prefs?.getBoolean(KEY_AI_SMART_SCAN_ENABLED, true) ?: true,
     )
     val aiSmartScanEnabled: StateFlow<Boolean> = _aiSmartScanEnabled.asStateFlow()
+
+    private val _savedShippingAddresses = MutableStateFlow<List<SavedShippingAddress>>(loadSavedShippingAddresses())
+    val savedShippingAddresses: StateFlow<List<SavedShippingAddress>> = _savedShippingAddresses.asStateFlow()
+
+    private val _savedVehicles = MutableStateFlow<List<SavedVehicle>>(loadSavedVehicles())
+    val savedVehicles: StateFlow<List<SavedVehicle>> = _savedVehicles.asStateFlow()
 
     private val _bulkState = MutableStateFlow(BulkUploadUiState())
     val bulkState: StateFlow<BulkUploadUiState> = _bulkState.asStateFlow()
@@ -257,6 +269,150 @@ class KhataBillViewModel(
         }
     }
 
+    // --- SAVED SHIPPING ADDRESSES & VEHICLES (GADI) ---
+
+    fun saveShippingAddress(shipping: SavedShippingAddress, showToast: Boolean = true) {
+        val cleanName = shipping.name.trim().take(150)
+        val cleanAddress = shipping.address.trim().take(300)
+        val cleanState = shipping.state.trim().take(100)
+        if (cleanName.isBlank() && cleanAddress.isBlank()) return
+
+        val list = _savedShippingAddresses.value.toMutableList()
+        val key = "${cleanName.lowercase(Locale.US)}|${cleanAddress.lowercase(Locale.US)}"
+        val existingIdx = list.indexOfFirst {
+            (shipping.id.isNotBlank() && it.id == shipping.id) ||
+                "${it.name.trim().lowercase(Locale.US)}|${it.address.trim().lowercase(Locale.US)}" == key
+        }
+        val entry = SavedShippingAddress(
+            id = if (existingIdx >= 0) list[existingIdx].id else shipping.id.ifBlank { UUID.randomUUID().toString().replace("-", "").take(16) },
+            name = cleanName,
+            address = cleanAddress,
+            state = cleanState,
+        )
+        if (existingIdx >= 0) list[existingIdx] = entry else list.add(0, entry)
+        val sorted = list.sortedBy { it.name.ifBlank { it.address }.lowercase(Locale.US) }
+        _savedShippingAddresses.value = sorted
+        persistSavedShippingAddresses(sorted)
+        if (showToast) {
+            _snackbarMessage.value = "Shipping address saved"
+        }
+    }
+
+    fun deleteShippingAddress(id: String) {
+        val updated = _savedShippingAddresses.value.filterNot { it.id == id }
+        _savedShippingAddresses.value = updated
+        persistSavedShippingAddresses(updated)
+        _snackbarMessage.value = "Shipping address removed"
+    }
+
+    fun saveVehicle(vehicle: SavedVehicle, showToast: Boolean = true) {
+        val cleanNo = vehicle.vehicleNumber.trim().uppercase(Locale.US).replace(" ", "").take(30)
+        val cleanNote = vehicle.driverOrNote.trim().take(100)
+        if (cleanNo.isBlank()) return
+
+        val list = _savedVehicles.value.toMutableList()
+        val existingIdx = list.indexOfFirst {
+            (vehicle.id.isNotBlank() && it.id == vehicle.id) ||
+                it.vehicleNumber.trim().equals(cleanNo, ignoreCase = true)
+        }
+        val entry = SavedVehicle(
+            id = if (existingIdx >= 0) list[existingIdx].id else vehicle.id.ifBlank { UUID.randomUUID().toString().replace("-", "").take(16) },
+            vehicleNumber = cleanNo,
+            driverOrNote = cleanNote.ifBlank { if (existingIdx >= 0) list[existingIdx].driverOrNote else "" },
+        )
+        if (existingIdx >= 0) list[existingIdx] = entry else list.add(0, entry)
+        val sorted = list.sortedBy { it.vehicleNumber }
+        _savedVehicles.value = sorted
+        persistSavedVehicles(sorted)
+        if (showToast) {
+            _snackbarMessage.value = "Gadi $cleanNo saved"
+        }
+    }
+
+    fun deleteVehicle(id: String) {
+        val updated = _savedVehicles.value.filterNot { it.id == id }
+        _savedVehicles.value = updated
+        persistSavedVehicles(updated)
+        _snackbarMessage.value = "Gadi removed"
+    }
+
+    private fun loadSavedShippingAddresses(): List<SavedShippingAddress> {
+        val raw = prefs?.getString(KEY_SAVED_SHIPPING_ADDRESSES, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { obj ->
+                        val name = obj.optString("name", "").trim()
+                        val address = obj.optString("address", "").trim()
+                        if (name.isNotBlank() || address.isNotBlank()) {
+                            add(
+                                SavedShippingAddress(
+                                    id = obj.optString("id", "").ifBlank { UUID.randomUUID().toString().take(16) },
+                                    name = name,
+                                    address = address,
+                                    state = obj.optString("state", "").trim(),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun persistSavedShippingAddresses(list: List<SavedShippingAddress>) {
+        val arr = JSONArray()
+        list.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("name", item.name)
+                    put("address", item.address)
+                    put("state", item.state)
+                },
+            )
+        }
+        prefs?.edit()?.putString(KEY_SAVED_SHIPPING_ADDRESSES, arr.toString())?.apply()
+    }
+
+    private fun loadSavedVehicles(): List<SavedVehicle> {
+        val raw = prefs?.getString(KEY_SAVED_VEHICLES, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { obj ->
+                        val vNo = obj.optString("vehicleNumber", "").trim().uppercase(Locale.US)
+                        if (vNo.isNotBlank()) {
+                            add(
+                                SavedVehicle(
+                                    id = obj.optString("id", "").ifBlank { UUID.randomUUID().toString().take(16) },
+                                    vehicleNumber = vNo,
+                                    driverOrNote = obj.optString("driverOrNote", "").trim(),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun persistSavedVehicles(list: List<SavedVehicle>) {
+        val arr = JSONArray()
+        list.forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("vehicleNumber", item.vehicleNumber)
+                    put("driverOrNote", item.driverOrNote)
+                },
+            )
+        }
+        prefs?.edit()?.putString(KEY_SAVED_VEHICLES, arr.toString())?.apply()
+    }
+
     // --- INVENTORY ACTIONS ---
 
     fun saveInventoryItem(item: InventoryItem, onDone: () -> Unit = {}) {
@@ -328,6 +484,9 @@ class KhataBillViewModel(
             )
             _busy.value = false
             result.onSuccess { saved ->
+                if (saved.vehicleNumber.isNotBlank()) {
+                    saveVehicle(SavedVehicle(vehicleNumber = saved.vehicleNumber), showToast = false)
+                }
                 _snackbarMessage.value = if (autoUpdateStock) {
                     "Bill #${saved.invoiceNumber} saved & stock updated"
                 } else {
@@ -369,6 +528,32 @@ class KhataBillViewModel(
                 onDeleted()
             }.onFailure { err ->
                 _snackbarMessage.value = err.localizedMessage ?: "Failed to delete invoice"
+            }
+        }
+    }
+
+    fun deleteInvoices(invoices: List<Invoice>, onDeleted: () -> Unit = {}) {
+        if (invoices.isEmpty()) return
+        viewModelScope.launch {
+            _busy.value = true
+            var deletedCount = 0
+            var failedCount = 0
+            for (inv in invoices) {
+                val res = repository.deleteInvoiceWithStockReversal(
+                    userId = currentUserId,
+                    invoice = inv,
+                    existingInventory = currentInventoryList(),
+                )
+                if (res.isSuccess) deletedCount++ else failedCount++
+            }
+            _busy.value = false
+            _snackbarMessage.value = when {
+                failedCount == 0 -> "Deleted $deletedCount selected bill(s)"
+                deletedCount > 0 -> "Deleted $deletedCount bill(s), $failedCount failed"
+                else -> "Failed to delete selected bills"
+            }
+            if (deletedCount > 0) {
+                onDeleted()
             }
         }
     }
@@ -763,5 +948,7 @@ class KhataBillViewModel(
         const val STOP_TIMEOUT_MILLIS = 5000L
         const val PREFS_NAME = "khatabill_settings_prefs"
         const val KEY_AI_SMART_SCAN_ENABLED = "ai_smart_scan_enabled"
+        const val KEY_SAVED_SHIPPING_ADDRESSES = "saved_shipping_addresses_json"
+        const val KEY_SAVED_VEHICLES = "saved_vehicles_json"
     }
 }

@@ -165,6 +165,8 @@ fun KhataBillApp(
     val movementsState by viewModel.stockMovementsState.collectAsStateWithLifecycle()
     val bulkState by viewModel.bulkState.collectAsStateWithLifecycle()
     val aiSmartScanEnabled by viewModel.aiSmartScanEnabled.collectAsStateWithLifecycle()
+    val savedShippingAddresses by viewModel.savedShippingAddresses.collectAsStateWithLifecycle()
+    val savedVehicles by viewModel.savedVehicles.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
 
@@ -261,6 +263,12 @@ fun KhataBillApp(
                 onScanOrderText = { text, bType ->
                     viewModel.scanOrderForAutoFill(context = context, pastedText = text, billType = bType)
                 },
+                savedShippingAddresses = savedShippingAddresses,
+                savedVehicles = savedVehicles,
+                onSaveShippingAddress = { viewModel.saveShippingAddress(it) },
+                onDeleteShippingAddress = { viewModel.deleteShippingAddress(it) },
+                onSaveVehicle = { viewModel.saveVehicle(it) },
+                onDeleteVehicle = { viewModel.deleteVehicle(it) },
             )
             return
         }
@@ -456,6 +464,7 @@ fun KhataBillApp(
                             onOpenBulkUpload = { subScreen = SubScreen.BulkUpload },
                             onShowMessage = viewModel::showMessage,
                             onSelectionCountChanged = { billsSelectedCount = it },
+                            onDeleteInvoices = { list -> viewModel.deleteInvoices(list) },
                         )
 
                         MainTab.CUSTOMERS -> CustomersScreen(

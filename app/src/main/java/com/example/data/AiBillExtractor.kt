@@ -54,7 +54,7 @@ class AiBillExtractor {
     private val invoiceItemSchema = Schema.obj(
         properties = mapOf(
             "description" to Schema.string(
-                description = "ONLY the item / goods name (e.g. '20mm Grit'). Strip leading serial numbers (like '1' or '1.') and NEVER merge HSN, Qty, or Rate into description.",
+                description = "ONLY the exact item / goods name printed in the Description of Goods column (e.g. '20mm Grit', 'MSAND', 'DUST', '20MM', '10MM', 'Rodi'). Strip leading serial numbers (like '1' or '1.') and NEVER return generic 'Goods / Material' or merge HSN, Qty, or Rate into description.",
             ),
             "hsnSac" to Schema.string(description = "4 to 8 digit HSN or SAC code (e.g. '251710'), empty string if absent"),
             "quantity" to Schema.double(description = "Exact decimal quantity or weight from the Qty column (e.g. 43.995 or 3.10). Never multiply by 100."),
@@ -608,7 +608,7 @@ class AiBillExtractor {
 
         1. STRICT GOODS TABLE COLUMN SEPARATION (NEVER SHIFT QTY / RATE / AMOUNT):
            - Respect exact vertical column boundaries in the goods table (e.g. Sr. | Description of Goods | HSN/SAC | Qty | Rate | per | Amount):
-             * description: ONLY the item name (e.g. "20mm Grit", "Dust", "Rodi"). Strip leading serial numbers like "1" or "1." and NEVER merge HSN or Qty into description.
+             * description: ONLY the exact item / material name printed in the Description of Goods column (e.g. "20mm Grit", "MSAND", "DUST", "20MM", "10MM", "Rodi", "GSB"). NEVER output generic placeholders like "Goods / Material" when an item name is visible. Strip leading serial numbers like "1" or "1." and NEVER merge HSN or Qty into description.
              * hsnSac: 4 to 8 digit HSN/SAC code ONLY (e.g. "251710").
              * quantity: Exact decimal weight/qty from the "Qty" column (e.g. 43.995 or 3.10). NEVER multiply decimals by 100. If a weighbridge slip lists Net Weight in KG (e.g. 3100 kg) and rate is per TON/MT, convert Net Weight to exact Tons (3.10) with unit "TON".
              * rate: Per-unit price from the "Rate" column before tax (e.g. 730.00). NEVER pick the "Amount" or "Taxable Value" column as rate!

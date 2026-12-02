@@ -206,14 +206,16 @@ object OfflineInvoiceTextParser {
             )
             invRegex.findAll(block).forEach { invMatch ->
                 val iBlock = invMatch.value
-                val stockName = extractXmlTag(iBlock, "STOCKITEMNAME").ifBlank { "Goods / Material" }
+                val stockName = extractXmlTag(iBlock, "STOCKITEMNAME")
+                    .ifBlank { extractXmlTag(iBlock, "BASICUSERDESCRIPTION") }
+                    .ifBlank { "Goods / Material" }
                 val rawQty = extractXmlTag(iBlock, "BILLEDQTY").ifBlank { extractXmlTag(iBlock, "ACTUALQTY") }
                 val (qty, unitFromQty) = parseQtyAndUnit(rawQty)
                 val rawRate = extractXmlTag(iBlock, "RATE")
                 val rateParsed = parseRateFromTally(rawRate)
                 val amount = abs(parseNum(extractXmlTag(iBlock, "AMOUNT")))
                 val unitFromRate = rawRate.substringAfter("/", "").trim().uppercase(Locale.US)
-                val unit = unitFromQty.ifBlank { unitFromRate }.ifBlank { "PCS" }.take(20)
+                val unit = unitFromQty.ifBlank { unitFromRate }.ifBlank { "TON" }.take(20)
                 val finalQty = if (qty > 0.0) qty else 1.0
                 val finalRate = if (rateParsed > 0.0) rateParsed else if (amount > 0.0) amount / finalQty else 0.0
                 val hsn = extractXmlTag(iBlock, "GSTHSNCODE")
@@ -242,13 +244,16 @@ object OfflineInvoiceTextParser {
                 } else {
                     detectedLedgerGstRate
                 }
+                val narrationHint = extractXmlTag(block, "BASICUSERDESCRIPTION")
+                    .ifBlank { extractXmlTag(block, "NARRATION") }
+                    .take(80)
                 if (taxableFallback > 0.0 || partyLedgerTotal > 0.0) {
                     items.add(
                         InvoiceLineItem(
-                            description = vchType.ifBlank { "Goods / Material" },
+                            description = narrationHint.ifBlank { vchType }.ifBlank { "Goods / Material" },
                             quantity = 1.0,
                             rate = if (taxableFallback > 0.0) taxableFallback else partyLedgerTotal,
-                            unit = "PCS",
+                            unit = "TON",
                             gstRate = inferredRate,
                         ),
                     )
@@ -929,45 +934,136 @@ object OfflineInvoiceTextParser {
         return if (v in 0.0..40.0) v else null
     }
 
+    private fun normalizeOcrItemLine(rawLine: String): String {
+        var s = rawLine
+            .replace("||", " ")
+            .replace("|", " ")
+            .replace(Regex("""\bT0N\b""", RegexOption.IGNORE_CASE), "TON")
+            .replace(Regex("""\bT0NS\b""", RegexOption.IGNORE_CASE), "TONS")
+            .replace(Regex("""\b1ON\b""", RegexOption.IGNORE_CASE), "TON")
+        // Separate OCR-merged unit + amount tokens like "TON32,116.35" or "MT43.995"
+        s = s.replace(Regex("""\b($UNIT_PATTERN)(\d)""", RegexOption.IGNORE_CASE), "$1 $2")
+        // Separate OCR-merged number + unit tokens like "43.995TON"
+        s = s.replace(Regex("""(\d)($UNIT_PATTERN)\b""", RegexOption.IGNORE_CASE), "$1 $2")
+        return s.replace(Regex("""\s{2,}"""), " ").trim()
+    }
+
+    private fun findGoodsTableBounds(lines: List<String>): Pair<Int, Int> {
+        val startIdx = lines.indexOfFirst { raw ->
+            val low = raw.lowercase(Locale.US)
+            low.contains("description of goods") ||
+                low.contains("goods description") ||
+                low.contains("particulars") ||
+                low.contains("item name") ||
+                (low.contains("hsn") && (low.contains("qty") || low.contains("rate") || low.contains("amount")))
+        }
+        if (startIdx < 0) return -1 to -1
+
+        var endIdx = lines.size
+        for (i in (startIdx + 1) until lines.size) {
+            val low = lines[i].lowercase(Locale.US)
+            val isTableFooter = low.contains("amount chargeable") ||
+                low.contains("our bank") ||
+                low.contains("bank details") ||
+                low.contains("declaration") ||
+                low.contains("grand total") ||
+                low.contains("invoice total") ||
+                low.contains("hsn/sac") && low.contains("taxable value") ||
+                Regex("""^total\b""").containsMatchIn(low.replace("||", " ").trim())
+            if (isTableFooter) {
+                endIdx = i
+                break
+            }
+        }
+        return startIdx to endIdx
+    }
+
+    private fun isTableNoiseLine(lower: String): Boolean {
+        val noise = listOf(
+            "subtotal", "sub total", "grand total", "total amount", "round off", "rounding",
+            "igst", "cgst", "sgst", "utgst", "taxable value", "amount chargeable", "declaration",
+            "bank details", "a/c no", "ifsc", "authorised signatory", "receiver", "description of goods",
+            "hsn/sac", "sl no", "sr no", "s.no", "our bank", "account no", "pan card", "rate per amount",
+            "qty rate", "sr.", "sr ", "per amount", "tax rate", "tax amount", "total tax",
+        )
+        val trimmed = lower.trim()
+        if (trimmed.isEmpty()) return true
+        if (trimmed == "total" || trimmed.startsWith("total ")) return true
+        if (Regex("""^\d{1,2}\.?$""").matches(trimmed)) return true
+        if (Regex("""^(?:sr\.?|sl\.?|s\.no\.?|hsn/?sac|qty|quantity|rate|per|unit|amount|goods|description)+$""", RegexOption.IGNORE_CASE)
+                .matches(trimmed.replace(Regex("""\s+"""), " "))
+        ) {
+            return true
+        }
+        return noise.any { trimmed.contains(it) }
+    }
+
+    private fun extractStandaloneDescriptionFromLine(rawLine: String): String {
+        val norm = normalizeOcrItemLine(rawLine)
+        val lower = norm.lowercase(Locale.US)
+        if (isTableNoiseLine(lower)) return ""
+
+        // Strip leading serials ("1.", "1)", "1. 1 ")
+        var text = norm
+            .replace(Regex("""^\d{1,2}\s*[.)\-:]\s*(?:\d{1,2}\s+)?"""), "")
+            .replace(Regex("""^[1-9]\s+(?!(?:mm|cm|m|ft|in|inch|ton|mt|kg|bag|cft|cum)\b)""", RegexOption.IGNORE_CASE), "")
+            .trim()
+
+        // Strip trailing 4-8 digit HSN and everything after it
+        text = text.replace(Regex("""\s+\b\d{4,8}\b.*$"""), "").trim()
+        // Strip trailing decimal numbers / currency / units
+        text = text.replace(Regex("""\s+(?:₹|Rs\.?)?\s*\d{1,3}(?:,\d{2,3})*(?:\.\d+)?(?:\s+(?:$UNIT_PATTERN|\d+(?:[.,]\d+)*))*$""", RegexOption.IGNORE_CASE), "").trim()
+        text = text.replace(Regex("""\b(?:$UNIT_PATTERN)\b$""", RegexOption.IGNORE_CASE), "").trim()
+        text = IndianGstCalculator.cleanItemDescription(text)
+
+        // Must contain at least 2 letters (so "20MM", "MSAND", "DUST", "10mm Grit", "GSB", "RODI" all pass, while pure numbers fail)
+        val letterCount = text.count { it.isLetter() }
+        if (letterCount < 2 || text.length !in 2..80) return ""
+        // Reject buyer/header leakage
+        val lowResult = text.lowercase(Locale.US)
+        if (lowResult.contains("invoice") || lowResult.contains("gstin") || lowResult.contains("rupees") ||
+            lowResult.contains("authorised") || lowResult.contains("buyer") || lowResult.contains("consignee")
+        ) {
+            return ""
+        }
+        return text
+    }
+
     private fun extractLineItems(
         lines: List<String>,
         defaultGstRate: Double,
         summaryTaxable: Double = 0.0,
     ): List<InvoiceLineItem> {
         val items = mutableListOf<InvoiceLineItem>()
-        val skipKeywords = listOf(
-            "subtotal", "sub total", "grand total", "total amount", "round off", "rounding",
-            "igst", "cgst", "sgst", "utgst", "taxable value", "amount chargeable", "declaration",
-            "bank details", "a/c no", "ifsc", "authorised signatory", "receiver", "description of goods",
-            "hsn/sac", "sl no", "sr no", "s.no", "our bank", "account no", "pan card",
-        )
+        val (tableStart, tableEnd) = findGoodsTableBounds(lines)
 
         // Pattern A: Tally/Busy GST Tax Invoice row where Qty, Rate, Unit(per), Amount are separate columns:
-        // e.g. "1.  20mm Grit  251710  43.995  730.00  TON  32,116.35"
+        // e.g. "1. 1 20mm Grit 251710 43.995 730.00 TON 32,116.35" or "1. MSAND 251710 40.500 650.00 TON 26,325.00"
         val tallyRowRegex = Regex(
-            """^(?:\d{1,2}\s*[.)\-:]?\s+)?(.+?)\s+(\d{4,8})\s+(\d+(?:,\d{3})*(?:\.\d+)?)\s+(\d+(?:,\d{3})*(?:\.\d+)?)\s+($UNIT_PATTERN)\s+(?:₹|Rs\.?)?\s*(\d+(?:,\d{2,3})*(?:\.\d+)?)$""",
+            """^(?:\d{1,2}\s*[.)\-:]?\s+)?(?:[1-9]\s+(?!(?:mm|cm|m|ft|in|inch)\b))?(.+?)\s+(\d{4,8})\s+(\d+(?:,\d{2,3})*(?:\.\d+)?)\s+(\d+(?:,\d{2,3})*(?:\.\d+)?)\s+($UNIT_PATTERN)\s+(?:₹|Rs\.?)?\s*(\d+(?:,\d{2,3})*(?:\.\d+)?)$""",
             RegexOption.IGNORE_CASE,
         )
 
-        for (rawLine in lines) {
-            val line = rawLine.replace("||", " ").replace(Regex("""\s{2,}"""), " ").trim()
+        // Helper to parse a single normalized candidate line, with optional fallback description from adjacent table row
+        fun tryParseLine(line: String, fallbackDesc: String = "", insideTable: Boolean = false): InvoiceLineItem? {
             val lower = line.lowercase(Locale.US)
-            if (skipKeywords.any { lower.contains(it) }) continue
+            if (isTableNoiseLine(lower)) return null
 
-            // First try strict Tally/Busy column pattern: Desc | HSN | Qty | Rate | Unit | Amount
+            // Tier 1: Strict Tally/Busy column pattern: Desc | HSN | Qty | Rate | Unit | Amount
             val tallyMatch = tallyRowRegex.matchEntire(line)
             if (tallyMatch != null) {
-                val rawDesc = tallyMatch.groupValues[1].trim()
+                val rawDesc = IndianGstCalculator.cleanItemDescription(tallyMatch.groupValues[1].trim())
                 val hsn = tallyMatch.groupValues[2].trim()
                 val qty = parseNum(tallyMatch.groupValues[3])
                 val rate = parseNum(tallyMatch.groupValues[4])
                 val unit = normalizeUnit(tallyMatch.groupValues[5])
                 val amount = parseNum(tallyMatch.groupValues[6])
                 val gstInLine = extractGstPercentFromText(line) ?: defaultGstRate
-                if (rawDesc.length >= 2 && qty > 0.0) {
-                    val validated = IndianGstCalculator.validateAndFixLineItemMath(
+                val finalDesc = rawDesc.ifBlank { fallbackDesc }
+                if (finalDesc.length >= 2 && qty > 0.0) {
+                    return IndianGstCalculator.validateAndFixLineItemMath(
                         item = InvoiceLineItem(
-                            description = rawDesc,
+                            description = finalDesc,
                             hsnSac = hsn,
                             quantity = qty,
                             rate = rate,
@@ -978,88 +1074,174 @@ object OfflineInvoiceTextParser {
                         summaryTaxable = summaryTaxable,
                         singleItemInvoice = false,
                     )
-                    items.add(validated)
+                }
+            }
+
+            // Tier 2: Unit-anchored row ("Qty Rate UNIT Amount", "Qty UNIT Rate Amount", or "Qty UNIT Rate")
+            val unitMatch = Regex("""\b($UNIT_PATTERN)\b""", RegexOption.IGNORE_CASE).find(line)
+            if (unitMatch != null) {
+                val unit = normalizeUnit(unitMatch.groupValues[1])
+                val beforeUnit = line.substring(0, unitMatch.range.first).trim()
+                val afterUnit = line.substring(unitMatch.range.last + 1).trim()
+
+                val hsnMatch = Regex("""\b(\d{4,8})\b""").findAll(beforeUnit).firstOrNull { m ->
+                    val start = m.range.first
+                    val end = m.range.last + 1
+                    val prevIsDot = start > 0 && beforeUnit[start - 1] == '.'
+                    val nextIsDot = end < beforeUnit.length && beforeUnit[end] == '.'
+                    !prevIsDot && !nextIsDot
+                }
+                val hsn = hsnMatch?.groupValues?.get(1).orEmpty()
+                val afterHsnBeforeUnit = if (hsnMatch != null) beforeUnit.substring(hsnMatch.range.last + 1).trim() else beforeUnit
+                val numsBeforeUnit = NUMBER_TOKEN_REGEX.findAll(afterHsnBeforeUnit)
+                    .map { parseNum(it.groupValues[1]) }
+                    .filter { it > 0.0 }
+                    .toList()
+                val numsAfterUnit = NUMBER_TOKEN_REGEX.findAll(afterUnit)
+                    .map { parseNum(it.groupValues[1]) }
+                    .filter { it > 0.0 }
+                    .toList()
+
+                val qty: Double
+                val rate: Double
+                val extractedAmount: Double
+                when {
+                    numsBeforeUnit.size >= 2 && numsAfterUnit.isNotEmpty() -> {
+                        qty = numsBeforeUnit[numsBeforeUnit.size - 2]
+                        rate = numsBeforeUnit.last()
+                        extractedAmount = numsAfterUnit.last()
+                    }
+                    numsBeforeUnit.size == 1 && numsAfterUnit.size >= 2 -> {
+                        qty = numsBeforeUnit.first()
+                        rate = numsAfterUnit.first()
+                        extractedAmount = numsAfterUnit.last()
+                    }
+                    numsBeforeUnit.isNotEmpty() && numsAfterUnit.size == 1 -> {
+                        qty = numsBeforeUnit.last()
+                        rate = numsAfterUnit.first()
+                        extractedAmount = 0.0
+                    }
+                    else -> {
+                        qty = 0.0
+                        rate = 0.0
+                        extractedAmount = 0.0
+                    }
+                }
+
+                if (qty > 0.0 && rate > 0.0) {
+                    val rawDesc = if (hsnMatch != null) {
+                        beforeUnit.substring(0, hsnMatch.range.first).trim()
+                    } else {
+                        beforeUnit.replace(Regex("""(?:\d+(?:,\d{2,3})*(?:\.\d+)?\s*)+$"""), "").trim()
+                    }
+                    val cleanedDesc = IndianGstCalculator.cleanItemDescription(rawDesc, hsn, qty)
+                        .takeIf { it.count { c -> c.isLetter() } >= 2 }
+                        ?: fallbackDesc
+                    if (cleanedDesc.length >= 2) {
+                        val gstInLine = extractGstPercentFromText(line) ?: defaultGstRate
+                        return IndianGstCalculator.validateAndFixLineItemMath(
+                            item = InvoiceLineItem(
+                                description = cleanedDesc,
+                                hsnSac = hsn.take(20),
+                                quantity = qty,
+                                rate = rate,
+                                unit = unit,
+                                gstRate = gstInLine.coerceIn(0.0, 100.0),
+                            ),
+                            extractedTaxableAmount = extractedAmount,
+                            summaryTaxable = summaryTaxable,
+                            singleItemInvoice = false,
+                        )
+                    }
+                }
+            }
+
+            // Tier 3 (No-Unit fallback inside Goods Table): e.g. OCR missed "TON" -> "MSAND 251710 43.995 730.00 32,116.35"
+            if (insideTable) {
+                val hsnMatch = Regex("""\b(\d{4,8})\b""").findAll(line).firstOrNull { m ->
+                    val start = m.range.first
+                    val end = m.range.last + 1
+                    val prevIsDot = start > 0 && line[start - 1] == '.'
+                    val nextIsDot = end < line.length && line[end] == '.'
+                    !prevIsDot && !nextIsDot
+                }
+                val tailAfterHsn = if (hsnMatch != null) line.substring(hsnMatch.range.last + 1).trim() else line
+                val nums = NUMBER_TOKEN_REGEX.findAll(tailAfterHsn)
+                    .map { parseNum(it.groupValues[1]) }
+                    .filter { it > 0.0 }
+                    .toList()
+                if (nums.size >= 3) {
+                    val amount = nums.last()
+                    val rate = nums[nums.size - 2]
+                    val qty = nums[nums.size - 3]
+                    if (qty > 0.0 && rate > 0.0 && abs((qty * rate) - amount) <= maxOf(10.0, amount * 0.02)) {
+                        val rawDesc = if (hsnMatch != null) {
+                            line.substring(0, hsnMatch.range.first).trim()
+                        } else {
+                            line.replace(Regex("""(?:\d+(?:,\d{2,3})*(?:\.\d+)?\s*)+$"""), "").trim()
+                        }
+                        val cleanedDesc = IndianGstCalculator.cleanItemDescription(rawDesc, hsnMatch?.groupValues?.get(1).orEmpty(), qty)
+                            .takeIf { it.count { c -> c.isLetter() } >= 2 }
+                            ?: fallbackDesc
+                        if (cleanedDesc.length >= 2) {
+                            val gstInLine = extractGstPercentFromText(line) ?: defaultGstRate
+                            return IndianGstCalculator.validateAndFixLineItemMath(
+                                item = InvoiceLineItem(
+                                    description = cleanedDesc,
+                                    hsnSac = hsnMatch?.groupValues?.get(1).orEmpty().take(20),
+                                    quantity = qty,
+                                    rate = rate,
+                                    unit = "TON",
+                                    gstRate = gstInLine.coerceIn(0.0, 100.0),
+                                ),
+                                extractedTaxableAmount = amount,
+                                summaryTaxable = summaryTaxable,
+                                singleItemInvoice = false,
+                            )
+                        }
+                    }
+                }
+            }
+
+            return null
+        }
+
+        val normalizedLines = lines.map { normalizeOcrItemLine(it) }
+        var pendingTableDesc = ""
+        val consumedIndices = mutableSetOf<Int>()
+
+        for (i in normalizedLines.indices) {
+            if (i in consumedIndices) continue
+            val insideTable = tableStart >= 0 && i in (tableStart + 1) until tableEnd
+            val line = normalizedLines[i]
+
+            // First try parsing this line standalone (using pendingTableDesc if OCR split description onto previous line)
+            val direct = tryParseLine(line, fallbackDesc = if (insideTable) pendingTableDesc else "", insideTable = insideTable)
+            if (direct != null) {
+                items.add(direct)
+                pendingTableDesc = ""
+                continue
+            }
+
+            // Inside Goods Table: if this line + next line combine into a full row (vertical OCR shift!), combine & parse!
+            if (insideTable && i + 1 < tableEnd) {
+                val combined = "$line ${normalizedLines[i + 1]}".replace(Regex("""\s{2,}"""), " ").trim()
+                val mergedItem = tryParseLine(combined, fallbackDesc = pendingTableDesc, insideTable = true)
+                if (mergedItem != null) {
+                    items.add(mergedItem)
+                    consumedIndices.add(i + 1)
+                    pendingTableDesc = ""
                     continue
                 }
             }
 
-            // Fallback Pattern B: Line containing a unit token (either "Qty Unit Rate Amount" OR "Qty Rate Unit Amount")
-            val unitMatch = Regex("""\b($UNIT_PATTERN)\b""", RegexOption.IGNORE_CASE).find(line) ?: continue
-            val unit = normalizeUnit(unitMatch.groupValues[1])
-            val beforeUnit = line.substring(0, unitMatch.range.first).trim()
-            val afterUnit = line.substring(unitMatch.range.last + 1).trim()
-
-            // Find optional 4-8 digit HSN in beforeUnit
-            val hsnMatch = Regex("""\b(\d{4,8})\b""").findAll(beforeUnit).firstOrNull { m ->
-                // Make sure HSN isn't a decimal number like 43.995
-                val start = m.range.first
-                val end = m.range.last + 1
-                val prevIsDot = start > 0 && beforeUnit[start - 1] == '.'
-                val nextIsDot = end < beforeUnit.length && beforeUnit[end] == '.'
-                !prevIsDot && !nextIsDot
-            }
-            val hsn = hsnMatch?.groupValues?.get(1).orEmpty()
-            val afterHsnBeforeUnit = if (hsnMatch != null) beforeUnit.substring(hsnMatch.range.last + 1).trim() else beforeUnit
-            val numsBeforeUnit = NUMBER_TOKEN_REGEX.findAll(afterHsnBeforeUnit)
-                .map { parseNum(it.groupValues[1]) }
-                .filter { it > 0.0 }
-                .toList()
-            val numsAfterUnit = NUMBER_TOKEN_REGEX.findAll(afterUnit)
-                .map { parseNum(it.groupValues[1]) }
-                .filter { it > 0.0 }
-                .toList()
-
-            val qty: Double
-            val rate: Double
-            val extractedAmount: Double
-            when {
-                // Case: "... HSN  Qty  Rate  UNIT  Amount" (e.g. 251710 43.995 730.00 TON 32116.35)
-                numsBeforeUnit.size >= 2 && numsAfterUnit.isNotEmpty() -> {
-                    qty = numsBeforeUnit[numsBeforeUnit.size - 2]
-                    rate = numsBeforeUnit.last()
-                    extractedAmount = numsAfterUnit.last()
+            // Inside Goods Table: remember a pure description line (e.g. "1. MSAND" or "20mm Grit") for the next numeric row
+            if (insideTable) {
+                val standaloneDesc = extractStandaloneDescriptionFromLine(line)
+                if (standaloneDesc.isNotBlank()) {
+                    pendingTableDesc = standaloneDesc
                 }
-                // Case: "... HSN  Qty  UNIT  Rate  Amount" (e.g. 251710 43.995 TON 730.00 32116.35)
-                numsBeforeUnit.size == 1 && numsAfterUnit.size >= 2 -> {
-                    qty = numsBeforeUnit.first()
-                    rate = numsAfterUnit.first()
-                    extractedAmount = numsAfterUnit.last()
-                }
-                // Case: "... Qty UNIT Rate" (e.g. WhatsApp order "20mm grit 3.10 ton rate 730")
-                numsBeforeUnit.isNotEmpty() && numsAfterUnit.size == 1 -> {
-                    qty = numsBeforeUnit.last()
-                    rate = numsAfterUnit.first()
-                    extractedAmount = 0.0
-                }
-                else -> continue
             }
-
-            if (qty <= 0.0 || rate <= 0.0) continue
-
-            // Description is strictly the text BEFORE HSN (or before the numeric columns)
-            val rawDesc = if (hsnMatch != null) {
-                beforeUnit.substring(0, hsnMatch.range.first).trim()
-            } else {
-                beforeUnit.replace(Regex("""(?:\d+(?:,\d{3})*(?:\.\d+)?\s*)+$"""), "").trim()
-            }
-            val cleanedDesc = IndianGstCalculator.cleanItemDescription(rawDesc, hsn, qty)
-            if (cleanedDesc.length < 2) continue
-
-            val gstInLine = extractGstPercentFromText(line) ?: defaultGstRate
-            val validated = IndianGstCalculator.validateAndFixLineItemMath(
-                item = InvoiceLineItem(
-                    description = cleanedDesc,
-                    hsnSac = hsn.take(20),
-                    quantity = qty,
-                    rate = rate,
-                    unit = unit,
-                    gstRate = gstInLine.coerceIn(0.0, 100.0),
-                ),
-                extractedTaxableAmount = extractedAmount,
-                summaryTaxable = summaryTaxable,
-                singleItemInvoice = false,
-            )
-            items.add(validated)
         }
 
         // If exactly 1 item was extracted and summaryTaxable is available, run one final validation pass
@@ -1164,21 +1346,41 @@ object OfflineInvoiceTextParser {
     }
 
     private fun extractFirstGoodsHint(lines: List<String>): String? {
-        val headerIdx = lines.indexOfFirst { l ->
-            val low = l.lowercase(Locale.US)
-            low.contains("description of goods") || low.contains("particulars") || low.contains("item name")
+        val (tableStart, tableEnd) = findGoodsTableBounds(lines)
+        if (tableStart >= 0) {
+            for (i in (tableStart + 1) until tableEnd) {
+                val candidate = extractStandaloneDescriptionFromLine(lines[i])
+                if (candidate.isNotBlank()) return candidate
+            }
         }
-        if (headerIdx >= 0 && headerIdx + 1 < lines.size) {
-            val candidate = lines[headerIdx + 1]
-                .replace(Regex("""^\d{1,2}\s*[.):\-]?\s+"""), "")
-                .replace(Regex("""\b\d+(?:[.,]\d+)+\b.*$"""), "")
-                .trim()
-            if (candidate.length in 3..80) return candidate
+        // Fallback scan for common Indian construction / transport / aggregate goods names
+        val knownMaterialRegex = Regex(
+            """\b((?:\d{1,2}\s*mm\s*(?:grit|rodi|stone|aggregate|metal|gitti)?)|m[\s\-]?sand|msand|p[\s\-]?sand|dust|stone\s*dust|crusher\s*dust|grit|rodi|gitti|gsb|wmm|bajri|river\s*sand|sand|boulder|ballast|cement|bricks?|aggregate)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        for (line in lines) {
+            val low = line.lowercase(Locale.US)
+            if (low.contains("transport") || low.contains("company") || low.contains("buyer") || low.contains("consignee")) continue
+            val m = knownMaterialRegex.find(line)
+            if (m != null) {
+                return m.groupValues[1].replace(Regex("""\s{2,}"""), " ").trim()
+            }
         }
         return null
     }
 
     private fun extractFirstHsn(lines: List<String>): String {
+        val (tableStart, tableEnd) = findGoodsTableBounds(lines)
+        if (tableStart >= 0) {
+            for (i in (tableStart + 1) until tableEnd) {
+                val line = normalizeOcrItemLine(lines[i])
+                Regex("""\b(\d{4,8})\b""").findAll(line).firstOrNull { m ->
+                    val s = m.range.first
+                    val e = m.range.last + 1
+                    (s == 0 || line[s - 1] != '.') && (e == line.length || line[e] != '.')
+                }?.let { return it.groupValues[1] }
+            }
+        }
         for (line in lines) {
             if (line.contains("hsn", ignoreCase = true) || line.contains("sac", ignoreCase = true)) {
                 Regex("""\b(\d{4,8})\b""").find(line)?.let { return it.groupValues[1] }
@@ -1188,10 +1390,33 @@ object OfflineInvoiceTextParser {
     }
 
     private fun extractFirstQtyUnit(lines: List<String>): Pair<Double, String>? {
-        for (line in lines) {
-            val m = QTY_UNIT_REGEX.find(line) ?: continue
-            val q = parseNum(m.groupValues[1])
-            if (q > 0.0) return q to normalizeUnit(m.groupValues[2])
+        val (tableStart, tableEnd) = findGoodsTableBounds(lines)
+        val searchSlice = if (tableStart >= 0 && tableEnd > tableStart) {
+            lines.subList(tableStart + 1, tableEnd) + lines
+        } else {
+            lines
+        }
+        for (rawLine in searchSlice) {
+            val line = normalizeOcrItemLine(rawLine)
+            val m = QTY_UNIT_REGEX.find(line)
+            if (m != null) {
+                val q = parseNum(m.groupValues[1])
+                if (q > 0.0) return q to normalizeUnit(m.groupValues[2])
+            }
+        }
+        // Also check the classic Tally "Total  43.995  33,722.00" row if Qty was separated from TON
+        for (rawLine in lines.reversed()) {
+            val norm = normalizeOcrItemLine(rawLine)
+            val low = norm.lowercase(Locale.US)
+            if (low.startsWith("total ") || low.contains(" total ")) {
+                val nums = NUMBER_TOKEN_REGEX.findAll(norm)
+                    .map { parseNum(it.groupValues[1]) }
+                    .filter { it > 0.0 }
+                    .toList()
+                if (nums.size >= 2 && nums.first() < nums.last()) {
+                    return nums.first() to "TON"
+                }
+            }
         }
         return null
     }

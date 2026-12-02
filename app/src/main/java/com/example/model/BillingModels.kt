@@ -310,3 +310,20 @@ data class BulkBillDraft(
     val invoice: Invoice,
     val selected: Boolean = true,
 )
+
+@Keep
+@IgnoreExtraProperties
+data class SavedShippingAddress(
+    val id: String = "",
+    val name: String = "",
+    val address: String = "",
+    val state: String = "",
+)
+
+@Keep
+@IgnoreExtraProperties
+data class SavedVehicle(
+    val id: String = "",
+    val vehicleNumber: String = "",
+    val driverOrNote: String = "",
+)

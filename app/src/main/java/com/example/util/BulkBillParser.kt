@@ -289,11 +289,17 @@ object BulkBillParser {
                     itemsList.add(
                         InvoiceLineItem(
                             description = itemObj.optString("description")
-                                .ifBlank { itemObj.optString("name", "Goods") },
+                                .ifBlank { itemObj.optString("itemName") }
+                                .ifBlank { itemObj.optString("productName") }
+                                .ifBlank { itemObj.optString("stockItemName") }
+                                .ifBlank { itemObj.optString("particulars") }
+                                .ifBlank { itemObj.optString("material") }
+                                .ifBlank { itemObj.optString("name") }
+                                .ifBlank { "Goods / Material" },
                             hsnSac = itemObj.optString("hsnSac").ifBlank { itemObj.optString("hsn") },
                             quantity = itemObj.optDouble("quantity", itemObj.optDouble("qty", 1.0)).coerceAtLeast(0.0),
                             rate = itemObj.optDouble("rate", itemObj.optDouble("price", 0.0)).coerceAtLeast(0.0),
-                            unit = itemObj.optString("unit", "PCS").uppercase(Locale.US),
+                            unit = itemObj.optString("unit", "TON").uppercase(Locale.US),
                             gstRate = itemObj.optDouble("gstRate", itemObj.optDouble("gst", 0.0)).coerceIn(0.0, 100.0),
                         )
                     )
@@ -302,11 +308,16 @@ object BulkBillParser {
             if (itemsList.isEmpty()) {
                 itemsList.add(
                     InvoiceLineItem(
-                        description = obj.optString("item", "Goods"),
+                        description = obj.optString("item")
+                            .ifBlank { obj.optString("itemName") }
+                            .ifBlank { obj.optString("description") }
+                            .ifBlank { obj.optString("material") }
+                            .ifBlank { obj.optString("particulars") }
+                            .ifBlank { "Goods / Material" },
                         hsnSac = obj.optString("hsnSac", ""),
                         quantity = obj.optDouble("qty", 1.0).coerceAtLeast(0.0),
                         rate = obj.optDouble("rate", obj.optDouble("grandTotal", 0.0)).coerceAtLeast(0.0),
-                        unit = obj.optString("unit", "PCS").uppercase(Locale.US),
+                        unit = obj.optString("unit", "TON").uppercase(Locale.US),
                         gstRate = obj.optDouble("gstRate", 0.0).coerceIn(0.0, 100.0),
                     )
                 )
@@ -408,7 +419,11 @@ object BulkBillParser {
     private val HEADER_DELIVERY_NOTE = setOf("deliverynote", "challanno", "lrno")
     private val HEADER_PAYMENT_MODE = setOf("paymentmode", "mode", "modeofpayment", "paymentterms")
     private val HEADER_PAYMENT_STATUS = setOf("paymentstatus", "status")
-    private val HEADER_ITEM = setOf("descriptionofgoods", "description", "item", "itemname", "goods", "product", "particulars", "material")
+    private val HEADER_ITEM = setOf(
+        "descriptionofgoods", "description", "item", "itemname", "goods", "product", "particulars", "particular",
+        "material", "materialname", "stockitem", "stockitemname", "itemdescription", "goodsdescription",
+        "productname", "itemdetails", "desc", "commodity", "grade",
+    )
     private val HEADER_HSN = setOf("hsnsac", "hsn", "sac", "hsncode")
     private val HEADER_QTY = setOf("qty", "quantity", "weight", "netweight", "nos")
     private val HEADER_UNIT = setOf("unit", "per", "uom")

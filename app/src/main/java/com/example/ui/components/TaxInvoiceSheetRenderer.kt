@@ -133,7 +133,6 @@ private fun ClassicGstInvoiceSheet(
     val displayDate = IndianGstCalculator.formatDisplayDate(invoice.invoiceDate)
     val (consigneeTitle, consigneeAddr, consigneeState) = IndianGstCalculator.resolveConsigneeDisplay(invoice)
     val buyerStateLabel = IndianGstCalculator.formatStateWithCode(invoice.buyerState, invoice.buyerGstin)
-    val placeOfSupply = IndianGstCalculator.resolvePlaceOfSupply(invoice, profile.state)
 
     Surface(
         color = sheetBg,
@@ -357,15 +356,6 @@ private fun ClassicGstInvoiceSheet(
                             ClassicMetaCell("Destination", invoice.destination, inkColor, Modifier.weight(0.95f))
                         }
                         ClassicMetaCell("Terms of Delivery", invoice.termsOfDelivery, inkColor)
-                        if (placeOfSupply.isNotBlank()) {
-                            Text(
-                                text = "Place of Supply: $placeOfSupply",
-                                fontSize = 6.4.sp,
-                                lineHeight = 8.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = inkColor,
-                            )
-                        }
                     }
                 }
 
@@ -657,7 +647,7 @@ private fun ClassicGstInvoiceSheet(
             }
 
             Text(
-                text = "This is computer generated Invoice",
+                text = "All Subject to Kotputli Jurisdiction, E & O. E.",
                 fontSize = 6.8.sp,
                 lineHeight = 9.sp,
                 color = inkColor.copy(alpha = 0.75f),
@@ -949,7 +939,6 @@ private fun StyledInvoiceSheet(
                 val styledBuyerState = IndianGstCalculator.formatStateWithCode(invoice.buyerState, invoice.buyerGstin)
                 val styledShipName = IndianGstCalculator.resolveShippingName(invoice)
                 val styledShipAddr = IndianGstCalculator.resolveShippingAddress(invoice)
-                val styledPlaceOfSupply = IndianGstCalculator.resolvePlaceOfSupply(invoice, profile.state)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -996,9 +985,6 @@ private fun StyledInvoiceSheet(
                             Text(styledShipName, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, color = inkColor)
                             if (styledShipAddr.isNotBlank()) {
                                 Text(styledShipAddr, fontSize = 8.sp, lineHeight = 10.sp, color = mutedColor)
-                            }
-                            if (styledPlaceOfSupply.isNotBlank()) {
-                                Text("Place of Supply: $styledPlaceOfSupply", fontSize = 7.8.sp, fontWeight = FontWeight.Medium, color = inkColor)
                             }
                             if (invoice.ewayBillNumber.isNotBlank()) {
                                 Text("E-Way: ${invoice.ewayBillNumber}", fontSize = 7.8.sp, color = mutedColor)
@@ -1203,7 +1189,7 @@ private fun StyledInvoiceSheet(
                 }
 
                 Text(
-                    text = "This is computer generated Invoice",
+                    text = "All Subject to Kotputli Jurisdiction, E & O. E.",
                     fontSize = 7.5.sp,
                     color = mutedColor.copy(alpha = 0.75f),
                     textAlign = TextAlign.Center,

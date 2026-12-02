@@ -526,7 +526,6 @@ object TaxInvoicePdfGenerator {
 
         val buyerStateFormatted = IndianGstCalculator.formatStateWithCode(invoice.buyerState, invoice.buyerGstin)
         val (shipTitle, shipAddr, shipState) = IndianGstCalculator.resolveConsigneeDisplay(invoice)
-        val placeOfSupply = IndianGstCalculator.resolvePlaceOfSupply(invoice, profile.state)
 
         var py = y + 13f
         canvas.drawText("Buyer (Bill To)", left + 6f, py, smallPaint)
@@ -587,10 +586,6 @@ object TaxInvoicePdfGenerator {
 
         canvas.drawText("Terms of Delivery", midX + 6f, y + 106f, smallPaint)
         canvas.drawText(invoice.termsOfDelivery, midX + 6f, y + 117f, regularPaint)
-
-        if (placeOfSupply.isNotBlank()) {
-            canvas.drawText("Place of Supply: $placeOfSupply", midX + 6f, y + 136f, smallPaint)
-        }
 
         y += partyHeight
 
@@ -762,7 +757,7 @@ object TaxInvoicePdfGenerator {
         )
 
         smallPaint.textAlign = Paint.Align.CENTER
-        canvas.drawText("This is computer generated Invoice", PAGE_WIDTH / 2f, y + footerHeight + 16f, smallPaint)
+        canvas.drawText("All Subject to Kotputli Jurisdiction, E & O. E.", PAGE_WIDTH / 2f, y + footerHeight + 16f, smallPaint)
     }
 
     // -------------------------------------------------------------------------
@@ -1012,7 +1007,6 @@ object TaxInvoicePdfGenerator {
         val styledBuyerState = IndianGstCalculator.formatStateWithCode(invoice.buyerState, invoice.buyerGstin)
         val styledShipName = IndianGstCalculator.resolveShippingName(invoice)
         val styledShipAddr = IndianGstCalculator.resolveShippingAddress(invoice)
-        val styledPlaceOfSupply = IndianGstCalculator.resolvePlaceOfSupply(invoice, profile.state)
 
         var by = partyCardTop + 14f
         canvas.drawText("BILL TO (BUYER)", left + 8f, by, accentLabelPaint)
@@ -1052,7 +1046,6 @@ object TaxInvoicePdfGenerator {
             }
         }
         val metaLines = listOfNotNull(
-            styledPlaceOfSupply.takeIf { it.isNotBlank() }?.let { "Place of Supply: $it" },
             invoice.paymentMode.takeIf { it.isNotBlank() }?.let { "Payment Terms: $it" },
             invoice.ewayBillNumber.takeIf { it.isNotBlank() }?.let { "E-Way Bill: $it" },
             invoice.destination.takeIf { it.isNotBlank() }?.let { "Destination: $it" },
@@ -1263,7 +1256,7 @@ object TaxInvoicePdfGenerator {
         )
 
         smallPaint.textAlign = Paint.Align.CENTER
-        canvas.drawText("This is computer generated Invoice", PAGE_WIDTH / 2f, PAGE_HEIGHT - 22f, smallPaint)
+        canvas.drawText("All Subject to Kotputli Jurisdiction, E & O. E.", PAGE_WIDTH / 2f, PAGE_HEIGHT - 22f, smallPaint)
     }
 
     private fun wrapText(text: String, paint: Paint, maxWidth: Float): List<String> {

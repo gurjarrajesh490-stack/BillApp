@@ -191,16 +191,23 @@ class LocalBillingStore(context: Context) : BillingDataStore {
     ): Result<Invoice> =
         mutex.withLock {
             runCatching {
-                val normalizedInput = IndianGstCalculator.normalizeInvoice(
-                    invoice = rawInvoice,
-                    sellerState = _profile.value?.state.orEmpty(),
-                    parties = _parties.value,
-                )
-                val calculated = IndianGstCalculator.recalculateInvoice(normalizedInput, enableRoundOff = true)
+                val isEdit = rawInvoice.id.isNotBlank()
+                val preparedInput = if (isEdit) {
+                    rawInvoice.copy(
+                        invoiceDate = IndianGstCalculator.formatDisplayDate(rawInvoice.invoiceDate),
+                    )
+                } else {
+                    IndianGstCalculator.normalizeInvoice(
+                        invoice = rawInvoice,
+                        sellerState = _profile.value?.state.orEmpty(),
+                        parties = _parties.value,
+                        sellerGstin = _profile.value?.gstin.orEmpty(),
+                    )
+                }
+                val calculated = IndianGstCalculator.recalculateInvoice(preparedInput, enableRoundOff = true)
                 require(calculated.invoiceNumber.isNotBlank()) { "Invoice number is required." }
                 require(calculated.buyerName.isNotBlank()) { "Buyer / Party name is required." }
 
-                val isEdit = calculated.id.isNotBlank()
                 val invoiceList = _invoices.value.toMutableList()
                 val existingInvoice = if (isEdit) invoiceList.firstOrNull { it.id == calculated.id } else null
 

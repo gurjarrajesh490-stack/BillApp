@@ -390,9 +390,13 @@ object IndianGstCalculator {
 
     fun cleanItemDescription(rawDesc: String, hsnSac: String = "", qty: Double = 0.0): String {
         var desc = rawDesc.trim()
-        // Strip leading serial number like "1.", "1)", "01 ", "1 - " (but keep item specs like "20mm Grit" or "10mm Rodi")
+        // Strip leading serial number like "1.", "1)", "01." or a single-digit serial like "1 20mm Grit",
+        // while NEVER stripping material size specs like "20 MM", "10 MM", "40 MM", "12 MM"
         desc = desc.replace(Regex("""^\d{1,2}\s*[.)\-:]\s*"""), "")
-        desc = desc.replace(Regex("""^\d{1,2}\s+(?=[A-Za-z0-9]{2,})"""), "")
+        desc = desc.replace(
+            Regex("""^[1-9]\s+(?!(?:mm|cm|m|ft|in|inch|ton|mt|kg|bag|cft|cum)\b)(?=[A-Za-z0-9]{2,})""", RegexOption.IGNORE_CASE),
+            "",
+        )
         // Strip accidentally merged trailing HSN code or decimal quantity
         if (hsnSac.length in 4..8) {
             desc = desc.replace(Regex("""\s+\b${Regex.escape(hsnSac)}\b.*$"""), "")
@@ -461,14 +465,30 @@ object IndianGstCalculator {
             .joinToString(", ")
 
         // Only fall back to Billing Address when Consignee fields are genuinely blank;
-        // never prepend buyerName above a distinct Consignee address string!
-        val rawConsigneeName = invoice.consigneeName.trim()
-            .ifBlank { matchedParty?.consigneeName?.trim().orEmpty() }
-        val rawConsigneeAddr = invoice.consigneeAddress.trim()
-            .ifBlank { matchedParty?.consigneeAddress?.trim().orEmpty() }
-        val rawConsigneeState = invoice.consigneeState.trim()
-            .ifBlank { matchedParty?.consigneeState?.trim().orEmpty() }
+        // NEVER overwrite a distinct Consignee (Ship To) with Buyer/Supplier billing address!
+        val explicitConsigneeName = invoice.consigneeName.trim()
+        val explicitConsigneeAddr = invoice.consigneeAddress.trim()
+        val explicitConsigneeState = invoice.consigneeState.trim()
+        val hasAnyExplicitConsignee = explicitConsigneeName.isNotBlank() || explicitConsigneeAddr.isNotBlank()
 
+        val rawConsigneeName = if (hasAnyExplicitConsignee) {
+            explicitConsigneeName
+        } else {
+            matchedParty?.consigneeName?.trim().orEmpty()
+        }
+        val rawConsigneeAddr = if (hasAnyExplicitConsignee) {
+            explicitConsigneeAddr
+        } else {
+            matchedParty?.consigneeAddress?.trim().orEmpty()
+        }
+        val rawConsigneeState = if (hasAnyExplicitConsignee || explicitConsigneeState.isNotBlank()) {
+            explicitConsigneeState
+        } else {
+            matchedParty?.consigneeState?.trim().orEmpty()
+        }
+
+        val isDistinctConsigneeName = rawConsigneeName.isNotBlank() &&
+            !rawConsigneeName.equals(invoice.buyerName.trim(), ignoreCase = true)
         val isDistinctConsigneeAddr = rawConsigneeAddr.isNotBlank() &&
             !rawConsigneeAddr.equals(billingFullAddr, ignoreCase = true) &&
             !rawConsigneeAddr.equals(resolvedBuyerAddress, ignoreCase = true)
@@ -476,11 +496,16 @@ object IndianGstCalculator {
         val resolvedConsigneeName: String
         val resolvedConsigneeAddress: String
         val resolvedConsigneeState: String
-        if (isDistinctConsigneeAddr && (rawConsigneeName.isBlank() || rawConsigneeName.equals(invoice.buyerName.trim(), ignoreCase = true))) {
+        if (isDistinctConsigneeAddr && !isDistinctConsigneeName) {
             val (parsedTitle, parsedState) = splitTrailingIndianState(rawConsigneeAddr)
             resolvedConsigneeName = parsedTitle.ifBlank { rawConsigneeAddr }
             resolvedConsigneeAddress = ""
             resolvedConsigneeState = cleanStateName(rawConsigneeState.ifBlank { parsedState })
+        } else if (isDistinctConsigneeName) {
+            // Preserve distinct Consignee untouched — NEVER inject Buyer's billing address if consigneeAddress is blank!
+            resolvedConsigneeName = rawConsigneeName
+            resolvedConsigneeAddress = rawConsigneeAddr
+            resolvedConsigneeState = cleanStateName(rawConsigneeState)
         } else {
             resolvedConsigneeName = rawConsigneeName.ifBlank { invoice.buyerName.trim() }
             resolvedConsigneeAddress = rawConsigneeAddr.ifBlank { billingFullAddr }
@@ -894,5 +919,51 @@ object IndianGstCalculator {
             timeZone = TimeZone.getTimeZone("UTC")
         }
         return sdf.format(Date(epochMillis))
+    }
+
+    private val MONTH_FULL_NAMES = arrayOf(
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+    )
+
+    private val MONTH_SHORT_NAMES = arrayOf(
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    )
+
+    /**
+     * Extracts (year, month1Based) from an invoice date string, e.g. "01/10/2026" -> (2026, 10).
+     */
+    fun extractInvoiceYearMonth(rawDate: String): Pair<Int, Int>? {
+        val millis = parseInvoiceDateMillis(rawDate) ?: return null
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            timeInMillis = millis
+        }
+        return cal.get(Calendar.YEAR) to (cal.get(Calendar.MONTH) + 1)
+    }
+
+    fun formatYearMonthKey(year: Int, month1Based: Int): String =
+        String.format(Locale.US, "%04d-%02d", year, month1Based)
+
+    fun formatYearMonthLabel(year: Int, month1Based: Int): String {
+        val idx = (month1Based - 1).coerceIn(0, 11)
+        return "${MONTH_FULL_NAMES[idx]} $year"
+    }
+
+    fun formatYearMonthShortLabel(year: Int, month1Based: Int): String {
+        val idx = (month1Based - 1).coerceIn(0, 11)
+        return "${MONTH_SHORT_NAMES[idx]} $year"
+    }
+
+    /**
+     * Builds searchable month/year tokens for an invoice date so users can search
+     * "October", "Oct", "Oct 2026", "10/2026", "2026-10", etc. in the Bills search box.
+     */
+    fun buildDateSearchTokens(rawDate: String): String {
+        val ym = extractInvoiceYearMonth(rawDate) ?: return rawDate
+        val (year, month) = ym
+        val mm = month.toString().padStart(2, '0')
+        val idx = (month - 1).coerceIn(0, 11)
+        return "${rawDate.trim()} ${MONTH_FULL_NAMES[idx]} ${MONTH_SHORT_NAMES[idx]} ${MONTH_FULL_NAMES[idx]} $year ${MONTH_SHORT_NAMES[idx]} $year $mm/$year $mm-$year $year-$mm"
     }
 }

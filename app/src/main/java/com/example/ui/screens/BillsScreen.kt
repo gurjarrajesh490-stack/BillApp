@@ -31,13 +31,16 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -113,6 +116,7 @@ fun BillsScreen(
     onOpenBulkUpload: () -> Unit,
     onShowMessage: (String) -> Unit,
     onSelectionCountChanged: (Int) -> Unit = {},
+    onDeleteInvoices: (List<Invoice>) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -121,6 +125,8 @@ fun BillsScreen(
     var selectedFilter by remember { mutableStateOf(BillFilter.ALL) }
     var selectedParty by remember { mutableStateOf<String?>(null) } // null = All Parties
     var partyMenuExpanded by remember { mutableStateOf(false) }
+    var selectedMonthKey by remember { mutableStateOf<String?>(null) } // null = All Months (e.g. "2026-10")
+    var monthMenuExpanded by remember { mutableStateOf(false) }
 
     var fromDateMillis by remember { mutableStateOf<Long?>(null) }
     var toDateMillis by remember { mutableStateOf<Long?>(null) }
@@ -128,6 +134,7 @@ fun BillsScreen(
 
     var selectedInvoiceIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var exportingPdf by remember { mutableStateOf(false) }
+    var showBulkDeleteConfirm by remember { mutableStateOf(false) }
 
     val allInvoices = (invoicesState as? UiState.Success)?.data ?: emptyList()
 
@@ -150,7 +157,27 @@ fun BillsScreen(
             .sortedBy { it.first.lowercase() }
     }
 
-    val filtered = remember(allInvoices, searchQuery, selectedFilter, selectedParty, fromDateMillis, toDateMillis) {
+    // Unique Month options (newest-first) with matching bill count for Month-wise dropdown
+    val monthOptions = remember(allInvoices) {
+        val counts = linkedMapOf<String, Int>()
+        val labels = linkedMapOf<String, String>()
+        allInvoices.forEach { inv ->
+            val ym = IndianGstCalculator.extractInvoiceYearMonth(inv.invoiceDate)
+            if (ym != null) {
+                val (year, month) = ym
+                val key = IndianGstCalculator.formatYearMonthKey(year, month)
+                if (key !in labels) {
+                    labels[key] = IndianGstCalculator.formatYearMonthLabel(year, month)
+                }
+                counts[key] = (counts[key] ?: 0) + 1
+            }
+        }
+        labels.entries
+            .map { (key, label) -> Triple(key, label, counts[key] ?: 0) }
+            .sortedByDescending { it.first }
+    }
+
+    val filtered = remember(allInvoices, searchQuery, selectedFilter, selectedParty, selectedMonthKey, fromDateMillis, toDateMillis) {
         allInvoices.filter { inv ->
             val matchesFilter = when (selectedFilter) {
                 BillFilter.ALL -> true
@@ -163,6 +190,13 @@ fun BillsScreen(
             val matchesParty = selectedParty == null ||
                 inv.buyerName.trim().equals(selectedParty, ignoreCase = true) ||
                 inv.consigneeName.trim().equals(selectedParty, ignoreCase = true)
+
+            val matchesMonth = if (selectedMonthKey == null) {
+                true
+            } else {
+                val ym = IndianGstCalculator.extractInvoiceYearMonth(inv.invoiceDate)
+                ym != null && IndianGstCalculator.formatYearMonthKey(ym.first, ym.second) == selectedMonthKey
+            }
 
             val matchesDateRange = if (fromDateMillis == null && toDateMillis == null) {
                 true
@@ -183,9 +217,11 @@ fun BillsScreen(
                 inv.buyerName.contains(q, ignoreCase = true) ||
                 inv.consigneeName.contains(q, ignoreCase = true) ||
                 inv.vehicleNumber.contains(q, ignoreCase = true) ||
+                inv.invoiceDate.contains(q, ignoreCase = true) ||
+                IndianGstCalculator.buildDateSearchTokens(inv.invoiceDate).contains(q, ignoreCase = true) ||
                 inv.items.any { it.description.contains(q, ignoreCase = true) }
 
-            matchesFilter && matchesParty && matchesDateRange && matchesSearch
+            matchesFilter && matchesParty && matchesMonth && matchesDateRange && matchesSearch
         }
     }
 
@@ -210,15 +246,23 @@ fun BillsScreen(
     val selectedTotal = remember(selectedInvoices) { selectedInvoices.sumOf { it.grandTotal } }
 
     val allPartiesLabel = stringResource(R.string.bills_party_filter_all)
+    val allMonthsLabel = stringResource(R.string.bills_month_filter_all)
     val activePartyLabel = selectedParty ?: allPartiesLabel
-    val dateRangeLabel = remember(fromDateMillis, toDateMillis) {
-        when {
+    val activeMonthLabel = remember(selectedMonthKey, monthOptions, allMonthsLabel) {
+        monthOptions.firstOrNull { it.first == selectedMonthKey }?.second ?: allMonthsLabel
+    }
+    val dateRangeLabel = remember(selectedMonthKey, activeMonthLabel, fromDateMillis, toDateMillis) {
+        val range = when {
             fromDateMillis != null && toDateMillis != null ->
                 "${IndianGstCalculator.formatDateMillis(fromDateMillis!!)} to ${IndianGstCalculator.formatDateMillis(toDateMillis!!)}"
             fromDateMillis != null -> "From ${IndianGstCalculator.formatDateMillis(fromDateMillis!!)}"
             toDateMillis != null -> "Up to ${IndianGstCalculator.formatDateMillis(toDateMillis!!)}"
             else -> ""
         }
+        listOfNotNull(
+            selectedMonthKey?.let { activeMonthLabel },
+            range.takeIf { it.isNotBlank() },
+        ).joinToString(" • ")
     }
 
     val saveBulkPdfLauncher = rememberLauncherForActivityResult(
@@ -280,11 +324,11 @@ fun BillsScreen(
                 }
             }
 
-            // Search bar
+            // Search bar (supports Bill #, Party, Month name e.g. Oct / October, Vehicle, Item)
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Search invoice #, buyer, consignee, vehicle #...") },
+                placeholder = { Text("Search bill #, party, month (Oct), gadi, item...") },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search bills") },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
@@ -298,102 +342,213 @@ fun BillsScreen(
                 modifier = Modifier.fillMaxWidth().testTag("bills_search_input"),
             )
 
-            // Party / Buyer Dropdown Filter
-            Box(modifier = Modifier.fillMaxWidth()) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (selectedParty != null) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    },
-                    border = BorderStroke(
-                        1.dp,
-                        if (selectedParty != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clickable { partyMenuExpanded = true }
-                        .testTag("bills_party_filter_dropdown"),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            // Party / Buyer & Month-Wise Dropdown Filters (Side-by-side)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(modifier = Modifier.weight(1.12f)) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selectedParty != null) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (selectedParty != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { partyMenuExpanded = true }
+                            .testTag("bills_party_filter_dropdown"),
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.People,
-                            contentDescription = stringResource(R.string.bills_party_filter_label),
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.bills_party_filter_label),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.People,
+                                contentDescription = stringResource(R.string.bills_party_filter_label),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
                             )
-                            Text(
-                                text = activePartyLabel,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (selectedParty != null) {
-                            IconButton(
-                                onClick = { selectedParty = null },
-                                modifier = Modifier.size(32.dp).testTag("bills_party_filter_clear"),
-                            ) {
-                                Icon(Icons.Filled.Close, contentDescription = "Clear party filter", modifier = Modifier.size(18.dp))
-                            }
-                        }
-                        Icon(
-                            imageVector = Icons.Filled.ArrowDropDown,
-                            contentDescription = "Choose party",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-
-                DropdownMenu(
-                    expanded = partyMenuExpanded,
-                    onDismissRequest = { partyMenuExpanded = false },
-                    modifier = Modifier.fillMaxWidth(0.9f).heightIn(max = 320.dp),
-                ) {
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = "$allPartiesLabel (${allInvoices.size})",
-                                fontWeight = if (selectedParty == null) FontWeight.Bold else FontWeight.Normal,
-                            )
-                        },
-                        onClick = {
-                            selectedParty = null
-                            partyMenuExpanded = false
-                        },
-                        modifier = Modifier.testTag("bills_party_option_all"),
-                    )
-                    if (partyOptions.isNotEmpty()) {
-                        HorizontalDivider()
-                    }
-                    partyOptions.forEach { (partyName, count) ->
-                        DropdownMenuItem(
-                            text = {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "$partyName ($count)",
-                                    fontWeight = if (selectedParty.equals(partyName, ignoreCase = true)) FontWeight.Bold else FontWeight.Normal,
+                                    text = stringResource(R.string.bills_party_filter_label),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = activePartyLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                            }
+                            if (selectedParty != null) {
+                                IconButton(
+                                    onClick = { selectedParty = null },
+                                    modifier = Modifier.size(28.dp).testTag("bills_party_filter_clear"),
+                                ) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Clear party filter", modifier = Modifier.size(16.dp))
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.ArrowDropDown,
+                                    contentDescription = "Choose party",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = partyMenuExpanded,
+                        onDismissRequest = { partyMenuExpanded = false },
+                        modifier = Modifier.fillMaxWidth(0.85f).heightIn(max = 320.dp),
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "$allPartiesLabel (${allInvoices.size})",
+                                    fontWeight = if (selectedParty == null) FontWeight.Bold else FontWeight.Normal,
+                                )
                             },
                             onClick = {
-                                selectedParty = partyName
+                                selectedParty = null
                                 partyMenuExpanded = false
                             },
+                            modifier = Modifier.testTag("bills_party_option_all"),
                         )
+                        if (partyOptions.isNotEmpty()) {
+                            HorizontalDivider()
+                        }
+                        partyOptions.forEach { (partyName, count) ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "$partyName ($count)",
+                                        fontWeight = if (selectedParty.equals(partyName, ignoreCase = true)) FontWeight.Bold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                onClick = {
+                                    selectedParty = partyName
+                                    partyMenuExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.weight(0.88f)) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selectedMonthKey != null) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (selectedMonthKey != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { monthMenuExpanded = true }
+                            .testTag("bills_month_filter_dropdown"),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CalendarMonth,
+                                contentDescription = stringResource(R.string.bills_month_filter_label),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.bills_month_filter_label),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = activeMonthLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (selectedMonthKey != null) {
+                                IconButton(
+                                    onClick = { selectedMonthKey = null },
+                                    modifier = Modifier.size(28.dp).testTag("bills_month_filter_clear"),
+                                ) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Clear month filter", modifier = Modifier.size(16.dp))
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.ArrowDropDown,
+                                    contentDescription = "Choose month",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = monthMenuExpanded,
+                        onDismissRequest = { monthMenuExpanded = false },
+                        modifier = Modifier.fillMaxWidth(0.75f).heightIn(max = 320.dp),
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "$allMonthsLabel (${allInvoices.size})",
+                                    fontWeight = if (selectedMonthKey == null) FontWeight.Bold else FontWeight.Normal,
+                                )
+                            },
+                            onClick = {
+                                selectedMonthKey = null
+                                monthMenuExpanded = false
+                            },
+                            modifier = Modifier.testTag("bills_month_option_all"),
+                        )
+                        if (monthOptions.isNotEmpty()) {
+                            HorizontalDivider()
+                        }
+                        monthOptions.forEach { (monthKey, monthLabel, count) ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "$monthLabel ($count)",
+                                        fontWeight = if (selectedMonthKey == monthKey) FontWeight.Bold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                onClick = {
+                                    selectedMonthKey = monthKey
+                                    monthMenuExpanded = false
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -552,10 +707,11 @@ fun BillsScreen(
                                         text = if (allInvoices.isEmpty()) "No Bills Recorded Yet" else "No Matching Bills",
                                         style = MaterialTheme.typography.titleMedium,
                                     )
-                                    if (selectedParty != null || fromDateMillis != null || toDateMillis != null || searchQuery.isNotBlank()) {
+                                    if (selectedParty != null || selectedMonthKey != null || fromDateMillis != null || toDateMillis != null || searchQuery.isNotBlank()) {
                                         TextButton(
                                             onClick = {
                                                 selectedParty = null
+                                                selectedMonthKey = null
                                                 fromDateMillis = null
                                                 toDateMillis = null
                                                 searchQuery = ""
@@ -676,7 +832,7 @@ fun BillsScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Button(
                             onClick = {
@@ -700,12 +856,13 @@ fun BillsScreen(
                             },
                             enabled = !exportingPdf,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("bills_share_bulk_pdf_button"),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1.05f).height(48.dp).testTag("bills_share_bulk_pdf_button"),
                         ) {
-                            Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
+                            Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text(
-                                text = stringResource(R.string.bills_share_selected_pdf),
+                                text = "Share PDF",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -721,12 +878,33 @@ fun BillsScreen(
                             },
                             enabled = !exportingPdf,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("bills_save_bulk_pdf_button"),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1.05f).height(48.dp).testTag("bills_save_bulk_pdf_button"),
                         ) {
-                            Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
+                            Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text(
-                                text = stringResource(R.string.bills_save_selected_pdf),
+                                text = "Download",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = { showBulkDeleteConfirm = true },
+                            enabled = !exportingPdf,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error,
+                            ),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(0.9f).height(48.dp).testTag("bills_delete_selected_button"),
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.bills_delete_selected), modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = stringResource(R.string.bills_delete_selected),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -735,6 +913,40 @@ fun BillsScreen(
                 }
             }
         }
+    }
+
+    if (showBulkDeleteConfirm && selectedInvoices.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showBulkDeleteConfirm = false },
+            title = { Text(stringResource(R.string.bills_delete_dialog_title)) },
+            text = {
+                Text(
+                    text = "Delete ${selectedInvoices.size} selected bill(s) totaling ${IndianGstCalculator.formatIndianCurrency(selectedTotal)}? Inventory stock linked to these bills will also be reversed.",
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val toDelete = selectedInvoices.toList()
+                        showBulkDeleteConfirm = false
+                        selectedInvoiceIds = emptySet()
+                        onDeleteInvoices(toDelete)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.testTag("bills_confirm_bulk_delete_button"),
+                ) {
+                    Text(stringResource(R.string.bills_delete_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkDeleteConfirm = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 
     // Material 3 Date Picker Dialog for From / To Date Range Filter

@@ -82,4 +82,13 @@
     <string name="shipping_same_as_billing">Same as Billing Address</string>
     <string name="settings_autofill_profile_button">✨ Auto-fill Business Profile from Sample Bill</string>
     <string name="settings_autofill_profile_hint">Pick any photo of your own GST bill to auto-fill Firm Name, Address, GSTIN, Bank, IFSC &amp; PAN without changing your Logo or Signature.</string>
+    <string name="bills_month_filter_all">All Months</string>
+    <string name="bills_month_filter_label">Month</string>
+    <string name="bills_delete_selected">Delete</string>
+    <string name="bills_delete_dialog_title">Delete Selected Bills?</string>
+    <string name="bills_delete_confirm">Delete All</string>
+    <string name="shipping_select_button">Select / Add Shipping</string>
+    <string name="shipping_add_button">Add Shipping</string>
+    <string name="vehicle_select_button">Select / Add Gadi</string>
+    <string name="vehicle_add_button">Add Gadi</string>
 </resources>

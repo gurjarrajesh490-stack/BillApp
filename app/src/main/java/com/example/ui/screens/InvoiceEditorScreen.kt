@@ -28,6 +28,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.LocalShipping
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
@@ -71,10 +73,13 @@ import com.example.model.Invoice
 import com.example.model.InvoiceLineItem
 import com.example.model.PaymentStatus
 import com.example.model.Party
+import com.example.model.SavedShippingAddress
+import com.example.model.SavedVehicle
 import com.example.model.TaxType
 import com.example.ui.components.AiSmartScanDialog
 import com.example.ui.theme.MonoAmountStyle
 import com.example.util.IndianGstCalculator
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -94,6 +99,12 @@ fun InvoiceEditorScreen(
     openAiScanOnStart: Boolean = false,
     onScanOrderImage: suspend (Uri, BillType) -> Result<Invoice> = { _, _ -> Result.failure(UnsupportedOperationException()) },
     onScanOrderText: suspend (String, BillType) -> Result<Invoice> = { _, _ -> Result.failure(UnsupportedOperationException()) },
+    savedShippingAddresses: List<SavedShippingAddress> = emptyList(),
+    savedVehicles: List<SavedVehicle> = emptyList(),
+    onSaveShippingAddress: (SavedShippingAddress) -> Unit = {},
+    onDeleteShippingAddress: (String) -> Unit = {},
+    onSaveVehicle: (SavedVehicle) -> Unit = {},
+    onDeleteVehicle: (String) -> Unit = {},
 ) {
     BackHandler(onBack = onBack)
 
@@ -146,6 +157,8 @@ fun InvoiceEditorScreen(
     var consigneeName by remember { mutableStateOf(initShipNameRaw) }
     var consigneeAddress by remember { mutableStateOf(initShipAddrRaw) }
     var consigneeState by remember { mutableStateOf(initShipStateRaw) }
+    var hasEditedBuyer by remember { mutableStateOf(false) }
+    var hasEditedShipping by remember { mutableStateOf(false) }
 
     // Dispatch Details
     var showDispatchFields by remember { mutableStateOf(false) }
@@ -169,6 +182,10 @@ fun InvoiceEditorScreen(
 
     var showPartyPicker by remember { mutableStateOf(false) }
     var showQuickAddCustomerDialog by remember { mutableStateOf(false) }
+    var showShippingPicker by remember { mutableStateOf(false) }
+    var showAddShippingDialog by remember { mutableStateOf(false) }
+    var showVehiclePicker by remember { mutableStateOf(false) }
+    var showAddVehicleDialog by remember { mutableStateOf(false) }
     var showAddItemDialog by remember { mutableStateOf(false) }
     var showAiSmartScanDialog by remember { mutableStateOf(openAiScanOnStart) }
     var aiScanBannerMessage by remember { mutableStateOf<String?>(null) }
@@ -186,12 +203,26 @@ fun InvoiceEditorScreen(
     val effectiveBillingAddress = remember(buyerAddress, buyerCityPin) {
         listOf(buyerAddress.trim(), buyerCityPin.trim()).filter { it.isNotBlank() }.distinct().joinToString(", ")
     }
-    val effectiveConsigneeName = if (sameAsBillingAddress) buyerName.trim() else consigneeName.trim().ifBlank { buyerName.trim() }
-    val effectiveConsigneeAddress = if (sameAsBillingAddress) effectiveBillingAddress else consigneeAddress.trim().ifBlank { effectiveBillingAddress }
-    val effectiveConsigneeState = if (sameAsBillingAddress) {
-        buyerState.trim().ifBlank { IndianGstCalculator.stateNameFromGstin(buyerGstin) }
-    } else {
-        consigneeState.trim().ifBlank { buyerState.trim() }
+    val hasExplicitConsigneeInput = consigneeName.isNotBlank() || consigneeAddress.isNotBlank() || consigneeState.isNotBlank()
+    val preserveOriginalShippingOnEdit = isEdit && !hasEditedShipping && !hasEditedBuyer && initialInvoice != null
+
+    val effectiveConsigneeName = when {
+        preserveOriginalShippingOnEdit -> initialInvoice!!.consigneeName
+        sameAsBillingAddress -> buyerName.trim()
+        hasExplicitConsigneeInput -> consigneeName.trim()
+        else -> buyerName.trim()
+    }
+    val effectiveConsigneeAddress = when {
+        preserveOriginalShippingOnEdit -> initialInvoice!!.consigneeAddress
+        sameAsBillingAddress -> effectiveBillingAddress
+        hasExplicitConsigneeInput -> consigneeAddress.trim()
+        else -> effectiveBillingAddress
+    }
+    val effectiveConsigneeState = when {
+        preserveOriginalShippingOnEdit -> initialInvoice!!.consigneeState
+        sameAsBillingAddress -> buyerState.trim().ifBlank { IndianGstCalculator.stateNameFromGstin(buyerGstin) }
+        hasExplicitConsigneeInput -> consigneeState.trim()
+        else -> buyerState.trim()
     }
 
     val liveCalculated = remember(
@@ -356,7 +387,19 @@ fun InvoiceEditorScreen(
             }
 
             // Bill Type & Invoice Meta Card
-            EditorSectionCard(title = "Invoice & Transport Details") {
+            EditorSectionCard(
+                title = "Invoice & Transport Details",
+                trailingAction = {
+                    TextButton(
+                        onClick = { showVehiclePicker = true },
+                        modifier = Modifier.testTag("select_vehicle_button"),
+                    ) {
+                        Icon(Icons.Filled.LocalShipping, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.vehicle_select_button))
+                    }
+                },
+            ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     BillType.entries.forEach { type ->
                         FilterChip(
@@ -471,20 +514,29 @@ fun InvoiceEditorScreen(
             ) {
                 OutlinedTextField(
                     value = buyerName,
-                    onValueChange = { buyerName = it },
+                    onValueChange = {
+                        buyerName = it
+                        hasEditedBuyer = true
+                    },
                     label = { Text("Party / Buyer Name *") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("editor_buyer_name"),
                 )
                 OutlinedTextField(
                     value = buyerAddress,
-                    onValueChange = { buyerAddress = it },
+                    onValueChange = {
+                        buyerAddress = it
+                        hasEditedBuyer = true
+                    },
                     label = { Text("Street Address") },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = buyerCityPin,
-                    onValueChange = { buyerCityPin = it },
+                    onValueChange = {
+                        buyerCityPin = it
+                        hasEditedBuyer = true
+                    },
                     label = { Text("City, State & PIN") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -495,6 +547,7 @@ fun InvoiceEditorScreen(
                         onValueChange = { raw ->
                             val upper = raw.uppercase()
                             buyerGstin = upper
+                            hasEditedBuyer = true
                             val derived = IndianGstCalculator.stateNameFromGstin(upper)
                             if (derived.isNotBlank()) {
                                 buyerState = derived
@@ -507,7 +560,10 @@ fun InvoiceEditorScreen(
                     )
                     OutlinedTextField(
                         value = buyerMobile,
-                        onValueChange = { buyerMobile = it },
+                        onValueChange = {
+                            buyerMobile = it
+                            hasEditedBuyer = true
+                        },
                         label = { Text("Mobile") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                         singleLine = true,
@@ -518,6 +574,7 @@ fun InvoiceEditorScreen(
                     value = buyerState,
                     onValueChange = {
                         buyerState = it
+                        hasEditedBuyer = true
                         taxType = IndianGstCalculator.detectTaxType(profile.state, it)
                     },
                     label = { Text("Buyer State (auto-selects IGST / CGST+SGST)") },
@@ -527,16 +584,27 @@ fun InvoiceEditorScreen(
                 )
             }
 
-            // Consignee (Ship To) Card with "Same as Billing Address" Toggle (Checked by Default)
+            // Consignee (Ship To) Card with "Same as Billing Address" Toggle & Saved Shipping Picker
             EditorSectionCard(
                 title = "Shipped To / Consignee Address",
+                trailingAction = {
+                    TextButton(
+                        onClick = { showShippingPicker = true },
+                        modifier = Modifier.testTag("select_shipping_button"),
+                    ) {
+                        Icon(Icons.Filled.LocationOn, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.shipping_select_button))
+                    }
+                },
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
                             sameAsBillingAddress = !sameAsBillingAddress
-                            if (!sameAsBillingAddress && consigneeName.isBlank()) {
+                            hasEditedShipping = true
+                            if (!sameAsBillingAddress && consigneeName.isBlank() && consigneeAddress.isBlank()) {
                                 consigneeName = buyerName
                                 consigneeAddress = effectiveBillingAddress
                                 consigneeState = buyerState
@@ -554,7 +622,8 @@ fun InvoiceEditorScreen(
                             checked = sameAsBillingAddress,
                             onCheckedChange = { checked ->
                                 sameAsBillingAddress = checked
-                                if (!checked && consigneeName.isBlank()) {
+                                hasEditedShipping = true
+                                if (!checked && consigneeName.isBlank() && consigneeAddress.isBlank()) {
                                     consigneeName = buyerName
                                     consigneeAddress = effectiveBillingAddress
                                     consigneeState = buyerState
@@ -568,12 +637,11 @@ fun InvoiceEditorScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            val buyerPos = IndianGstCalculator.formatStateWithCode(buyerState, buyerGstin)
                             Text(
                                 text = if (sameAsBillingAddress) {
-                                    "Auto-filled from Billing Address • Place of Supply: ${buyerPos.ifBlank { "Auto" }}"
+                                    "Auto-filled from Billing Address"
                                 } else {
-                                    "Separate Consignee / Ship To • Place of Supply: ${buyerPos.ifBlank { "Auto" }}"
+                                    "Separate Consignee / Ship To Address"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -586,22 +654,31 @@ fun InvoiceEditorScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(
                             value = consigneeName,
-                            onValueChange = { consigneeName = it },
-                            label = { Text("Consignee Name") },
+                            onValueChange = {
+                                consigneeName = it
+                                hasEditedShipping = true
+                            },
+                            label = { Text("Consignee / Site Name") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().testTag("editor_consignee_name"),
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedTextField(
                                 value = consigneeAddress,
-                                onValueChange = { consigneeAddress = it },
+                                onValueChange = {
+                                    consigneeAddress = it
+                                    hasEditedShipping = true
+                                },
                                 label = { Text("Ship To Address / City") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f).testTag("editor_consignee_address"),
                             )
                             OutlinedTextField(
                                 value = consigneeState,
-                                onValueChange = { consigneeState = it },
+                                onValueChange = {
+                                    consigneeState = it
+                                    hasEditedShipping = true
+                                },
                                 label = { Text("Ship State") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f).testTag("editor_consignee_state"),
@@ -863,7 +940,10 @@ fun InvoiceEditorScreen(
                                         buyerGstin = party.gstin
                                         buyerState = party.state
                                         buyerMobile = party.mobile
-                                        if (party.consigneeName.isNotBlank()) {
+                                        hasEditedBuyer = true
+                                        if (party.consigneeName.isNotBlank() || party.consigneeAddress.isNotBlank()) {
+                                            sameAsBillingAddress = false
+                                            hasEditedShipping = true
                                             consigneeName = party.consigneeName
                                             consigneeAddress = party.consigneeAddress
                                             consigneeState = party.consigneeState
@@ -938,12 +1018,390 @@ fun InvoiceEditorScreen(
                 buyerGstin = newCustomer.gstin
                 buyerState = newCustomer.state
                 buyerMobile = newCustomer.mobile
-                if (newCustomer.consigneeName.isNotBlank()) {
+                hasEditedBuyer = true
+                if (newCustomer.consigneeName.isNotBlank() || newCustomer.consigneeAddress.isNotBlank()) {
+                    sameAsBillingAddress = false
+                    hasEditedShipping = true
                     consigneeName = newCustomer.consigneeName
                     consigneeAddress = newCustomer.consigneeAddress
                     consigneeState = newCustomer.consigneeState
                 }
                 taxType = IndianGstCalculator.detectTaxType(profile.state, newCustomer.state)
+            },
+        )
+    }
+
+    if (showShippingPicker) {
+        var shipQuery by remember { mutableStateOf("") }
+        val combinedShipping = remember(savedShippingAddresses, existingInvoices, parties) {
+            val map = linkedMapOf<String, Pair<SavedShippingAddress, Boolean>>()
+            savedShippingAddresses.forEach { saved ->
+                val key = "${saved.name.trim().lowercase(Locale.US)}|${saved.address.trim().lowercase(Locale.US)}"
+                if (key != "|") map[key] = saved to true
+            }
+            parties.forEach { party ->
+                if (party.consigneeName.isNotBlank() || party.consigneeAddress.isNotBlank()) {
+                    val key = "${party.consigneeName.trim().lowercase(Locale.US)}|${party.consigneeAddress.trim().lowercase(Locale.US)}"
+                    if (key !in map && key != "|") {
+                        map[key] = SavedShippingAddress(
+                            name = party.consigneeName.trim(),
+                            address = party.consigneeAddress.trim(),
+                            state = party.consigneeState.trim(),
+                        ) to false
+                    }
+                }
+            }
+            existingInvoices.forEach { inv ->
+                val cName = inv.consigneeName.trim()
+                val cAddr = inv.consigneeAddress.trim()
+                val bCombined = listOf(inv.buyerAddress.trim(), inv.buyerCityPin.trim()).filter { it.isNotBlank() }.joinToString(", ")
+                val isDistinct = (cName.isNotBlank() && !cName.equals(inv.buyerName.trim(), ignoreCase = true)) ||
+                    (cAddr.isNotBlank() && !cAddr.equals(bCombined, ignoreCase = true) && !cAddr.equals(inv.buyerAddress.trim(), ignoreCase = true))
+                if (isDistinct) {
+                    val key = "${cName.lowercase(Locale.US)}|${cAddr.lowercase(Locale.US)}"
+                    if (key !in map && key != "|") {
+                        map[key] = SavedShippingAddress(
+                            name = cName,
+                            address = cAddr,
+                            state = inv.consigneeState.trim(),
+                        ) to false
+                    }
+                }
+            }
+            map.values.toList()
+        }
+        val filteredShipping = remember(combinedShipping, shipQuery) {
+            val q = shipQuery.trim().lowercase(Locale.US)
+            if (q.isEmpty()) combinedShipping
+            else combinedShipping.filter { (addr, _) ->
+                addr.name.lowercase(Locale.US).contains(q) ||
+                    addr.address.lowercase(Locale.US).contains(q) ||
+                    addr.state.lowercase(Locale.US).contains(q)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showShippingPicker = false },
+            title = { Text("Select Shipping Address") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = shipQuery,
+                        onValueChange = { shipQuery = it },
+                        placeholder = { Text("Search consignee, site, city...") },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("shipping_picker_search"),
+                    )
+                    if (filteredShipping.isEmpty()) {
+                        Text(
+                            text = "No saved shipping addresses yet. Tap \"Add Shipping\" below to save & select one.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    } else {
+                        filteredShipping.forEach { (item, isSavedExplicitly) ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        sameAsBillingAddress = false
+                                        hasEditedShipping = true
+                                        consigneeName = item.name
+                                        consigneeAddress = item.address
+                                        consigneeState = item.state
+                                        showShippingPicker = false
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = item.name.ifBlank { item.address },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        val sub = listOf(item.address.takeIf { item.name.isNotBlank() }, item.state)
+                                            .filterNotNull()
+                                            .filter { it.isNotBlank() }
+                                            .joinToString(" • ")
+                                        if (sub.isNotBlank()) {
+                                            Text(
+                                                text = sub,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    if (isSavedExplicitly && item.id.isNotBlank()) {
+                                        IconButton(
+                                            onClick = { onDeleteShippingAddress(item.id) },
+                                            modifier = Modifier.size(32.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.Delete,
+                                                contentDescription = "Remove saved shipping address",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showShippingPicker = false
+                        showAddShippingDialog = true
+                    },
+                    modifier = Modifier.testTag("picker_add_new_shipping_button"),
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(stringResource(R.string.shipping_add_button))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showShippingPicker = false }) { Text("Close") }
+            },
+        )
+    }
+
+    if (showAddShippingDialog) {
+        var newShipName by remember { mutableStateOf("") }
+        var newShipAddr by remember { mutableStateOf("") }
+        var newShipState by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAddShippingDialog = false },
+            title = { Text("Add Shipping Address") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newShipName,
+                        onValueChange = { newShipName = it },
+                        label = { Text("Consignee / Site Name *") },
+                        placeholder = { Text("e.g., Technocraft Ventures Limited, Kotputli") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("new_shipping_name_input"),
+                    )
+                    OutlinedTextField(
+                        value = newShipAddr,
+                        onValueChange = { newShipAddr = it },
+                        label = { Text("Address / City") },
+                        placeholder = { Text("Optional site address or city") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("new_shipping_addr_input"),
+                    )
+                    OutlinedTextField(
+                        value = newShipState,
+                        onValueChange = { newShipState = it },
+                        label = { Text("State") },
+                        placeholder = { Text("e.g., Rajasthan") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("new_shipping_state_input"),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (newShipName.isNotBlank() || newShipAddr.isNotBlank()) {
+                            val entry = SavedShippingAddress(
+                                name = newShipName.trim(),
+                                address = newShipAddr.trim(),
+                                state = newShipState.trim(),
+                            )
+                            onSaveShippingAddress(entry)
+                            sameAsBillingAddress = false
+                            hasEditedShipping = true
+                            consigneeName = entry.name
+                            consigneeAddress = entry.address
+                            consigneeState = entry.state
+                            showAddShippingDialog = false
+                        }
+                    },
+                    modifier = Modifier.testTag("confirm_add_shipping_button"),
+                ) {
+                    Text("Save & Use")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddShippingDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showVehiclePicker) {
+        var vehicleQuery by remember { mutableStateOf("") }
+        val combinedVehicles = remember(savedVehicles, existingInvoices) {
+            val map = linkedMapOf<String, Pair<SavedVehicle, Boolean>>()
+            savedVehicles.forEach { v ->
+                val key = v.vehicleNumber.trim().uppercase(Locale.US)
+                if (key.isNotBlank()) map[key] = v to true
+            }
+            existingInvoices.forEach { inv ->
+                val vNo = inv.vehicleNumber.trim().uppercase(Locale.US)
+                if (vNo.isNotBlank() && vNo !in map) {
+                    map[vNo] = SavedVehicle(vehicleNumber = vNo, driverOrNote = "Used in Bill #${inv.invoiceNumber}") to false
+                }
+            }
+            map.values.toList()
+        }
+        val filteredVehicles = remember(combinedVehicles, vehicleQuery) {
+            val q = vehicleQuery.trim().lowercase(Locale.US)
+            if (q.isEmpty()) combinedVehicles
+            else combinedVehicles.filter { (v, _) ->
+                v.vehicleNumber.lowercase(Locale.US).contains(q) ||
+                    v.driverOrNote.lowercase(Locale.US).contains(q)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showVehiclePicker = false },
+            title = { Text("Select Vehicle / Gadi") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = vehicleQuery,
+                        onValueChange = { vehicleQuery = it },
+                        placeholder = { Text("Search gadi number or driver...") },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("vehicle_picker_search"),
+                    )
+                    if (filteredVehicles.isEmpty()) {
+                        Text(
+                            text = "No saved gadi numbers yet. Tap \"Add Gadi\" below to save & select one.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    } else {
+                        filteredVehicles.forEach { (v, isSavedExplicitly) ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        vehicleNumber = v.vehicleNumber
+                                        showVehiclePicker = false
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = v.vehicleNumber,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        if (v.driverOrNote.isNotBlank()) {
+                                            Text(
+                                                text = v.driverOrNote,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    if (isSavedExplicitly && v.id.isNotBlank()) {
+                                        IconButton(
+                                            onClick = { onDeleteVehicle(v.id) },
+                                            modifier = Modifier.size(32.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.Delete,
+                                                contentDescription = "Remove saved vehicle",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showVehiclePicker = false
+                        showAddVehicleDialog = true
+                    },
+                    modifier = Modifier.testTag("picker_add_new_vehicle_button"),
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(stringResource(R.string.vehicle_add_button))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showVehiclePicker = false }) { Text("Close") }
+            },
+        )
+    }
+
+    if (showAddVehicleDialog) {
+        var newVehicleNo by remember { mutableStateOf("") }
+        var newDriverNote by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAddVehicleDialog = false },
+            title = { Text("Add Vehicle / Gadi") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newVehicleNo,
+                        onValueChange = { newVehicleNo = it.uppercase(Locale.US) },
+                        label = { Text("Vehicle / Gadi Number *") },
+                        placeholder = { Text("e.g., RJ32GD0192") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("new_vehicle_no_input"),
+                    )
+                    OutlinedTextField(
+                        value = newDriverNote,
+                        onValueChange = { newDriverNote = it },
+                        label = { Text("Driver Name / Transport Note (Optional)") },
+                        placeholder = { Text("e.g., Dumper / Ramesh Driver") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("new_vehicle_note_input"),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val clean = newVehicleNo.trim().uppercase(Locale.US).replace(" ", "")
+                        if (clean.isNotBlank()) {
+                            onSaveVehicle(SavedVehicle(vehicleNumber = clean, driverOrNote = newDriverNote.trim()))
+                            vehicleNumber = clean
+                            showAddVehicleDialog = false
+                        }
+                    },
+                    modifier = Modifier.testTag("confirm_add_vehicle_button"),
+                ) {
+                    Text("Save & Use")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddVehicleDialog = false }) { Text("Cancel") }
             },
         )
     }
@@ -1030,13 +1488,16 @@ fun InvoiceEditorScreen(
 
                 if (hasDistinctShip) {
                     sameAsBillingAddress = false
+                    hasEditedShipping = true
                     consigneeName = scanned.consigneeName.ifBlank { scanned.buyerName }
                     consigneeAddress = scanned.consigneeAddress
                     consigneeState = IndianGstCalculator.cleanStateName(scanned.consigneeState)
                         .ifBlank { resolvedState }
                 } else {
                     sameAsBillingAddress = true
+                    hasEditedShipping = true
                 }
+                hasEditedBuyer = true
 
                 if (scanned.items.isNotEmpty()) {
                     val recomputed = scanned.items.map { IndianGstCalculator.computeLineItem(it, taxType) }
