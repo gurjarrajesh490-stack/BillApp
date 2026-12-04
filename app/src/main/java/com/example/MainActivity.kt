@@ -56,6 +56,14 @@ private fun AppContent() {
     val user = currentUser
     val activeUserId = user?.uid ?: LocalBillingStore.OFFLINE_USER_ID
     val isCloudSignedIn = user != null
+    val resolvedPhotoUrl = user?.photoUrl?.toString()?.takeIf { it.isNotBlank() }
+        ?: user?.providerData?.firstNotNullOfOrNull { info ->
+            info.photoUrl?.toString()?.takeIf { it.isNotBlank() }
+        }.orEmpty()
+    val resolvedDisplayName = user?.displayName?.takeIf { it.isNotBlank() }
+        ?: user?.providerData?.firstNotNullOfOrNull { info ->
+            info.displayName?.takeIf { it.isNotBlank() }
+        }.orEmpty()
 
     // Seamless offline-first launch: works immediately offline without forcing login;
     // when signed in with Google, switches to Firebase Firestore Cloud Sync automatically.
@@ -64,6 +72,8 @@ private fun AppContent() {
             currentUserId = activeUserId,
             isCloudSignedIn = isCloudSignedIn,
             userEmail = user?.email.orEmpty(),
+            userDisplayName = resolvedDisplayName,
+            userPhotoUrl = resolvedPhotoUrl,
             onAuthStateUpdated = { currentUser = firebaseAuth?.currentUser },
         )
     }

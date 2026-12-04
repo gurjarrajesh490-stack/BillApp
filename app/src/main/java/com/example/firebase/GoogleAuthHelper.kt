@@ -18,6 +18,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
+import com.google.firebase.auth.userProfileChangeRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -88,8 +89,9 @@ fun attemptAutoSignIn(
             }
             val cred = credResponse?.credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+                auth.signInWithCredential(GoogleAuthProvider.getCredential(googleCred.idToken, null)).await()
+                syncGoogleProfilePhotoIfNeeded(auth, googleCred)
                 onAuthSuccess()
             } else {
                 onUnauthenticated()
@@ -132,8 +134,9 @@ fun onGoogleSignInClicked(
                 ?: throw IllegalStateException("Activity context required for Google Sign-In")
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+                auth.signInWithCredential(GoogleAuthProvider.getCredential(googleCred.idToken, null)).await()
+                syncGoogleProfilePhotoIfNeeded(auth, googleCred)
                 onAuthSuccess()
             } else {
                 onAuthError("Unexpected credential type returned by Google Sign-In.")
@@ -147,6 +150,29 @@ fun onGoogleSignInClicked(
             Log.e("Auth", "Google Sign-In failed", e)
             onAuthError(e.localizedMessage ?: "Sign in failed. Please try again.")
         }
+    }
+}
+
+private suspend fun syncGoogleProfilePhotoIfNeeded(
+    auth: FirebaseAuth,
+    googleCred: GoogleIdTokenCredential,
+) {
+    val user = auth.currentUser ?: return
+    val desiredPhoto = googleCred.profilePictureUri
+    val desiredName = googleCred.displayName?.takeIf { it.isNotBlank() }
+    val needsPhoto = user.photoUrl == null && desiredPhoto != null
+    val needsName = user.displayName.isNullOrBlank() && desiredName != null
+    if (!needsPhoto && !needsName) return
+    runCatching {
+        user.updateProfile(
+            userProfileChangeRequest {
+                if (needsPhoto) photoUri = desiredPhoto
+                if (needsName) displayName = desiredName
+            },
+        ).await()
+        user.reload().await()
+    }.onFailure { err ->
+        Log.w("Auth", "Could not sync Google profile photo: ${err.message}")
     }
 }
 

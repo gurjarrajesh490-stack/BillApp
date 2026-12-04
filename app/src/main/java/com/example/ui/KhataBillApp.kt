@@ -131,6 +131,8 @@ fun KhataBillApp(
     currentUserId: String,
     isCloudSignedIn: Boolean,
     userEmail: String,
+    userDisplayName: String = "",
+    userPhotoUrl: String = "",
     onAuthStateUpdated: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -468,6 +470,9 @@ fun KhataBillApp(
                             onOpenTemplates = { subScreen = SubScreen.InvoiceTemplates() },
                             isCloudSignedIn = isCloudSignedIn,
                             isSigningIn = isSigningInWithGoogle,
+                            userEmail = userEmail,
+                            userDisplayName = userDisplayName,
+                            userPhotoUrl = userPhotoUrl,
                             onSignInWithGoogle = triggerGoogleSignIn,
                             onReferApp = { showReferDialog = true },
                         )
@@ -514,6 +519,8 @@ fun KhataBillApp(
                             profileState = profileState,
                             partiesState = partiesState,
                             userEmail = userEmail,
+                            userDisplayName = userDisplayName,
+                            userPhotoUrl = userPhotoUrl,
                             isCloudSignedIn = isCloudSignedIn,
                             isSigningIn = isSigningInWithGoogle,
                             busy = busy,

@@ -85,6 +85,7 @@ import com.example.model.InventoryItem
 import com.example.model.Invoice
 import com.example.model.PaymentStatus
 import com.example.model.UiState
+import com.example.ui.components.GoogleProfileAvatar
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LedgerNavy
 import com.example.ui.theme.LedgerNavyDark
@@ -127,6 +128,9 @@ fun DashboardScreen(
     onOpenTemplates: () -> Unit = {},
     isCloudSignedIn: Boolean = false,
     isSigningIn: Boolean = false,
+    userEmail: String = "",
+    userDisplayName: String = "",
+    userPhotoUrl: String = "",
     onSignInWithGoogle: () -> Unit = {},
     onReferApp: () -> Unit = {},
 ) {
@@ -256,11 +260,22 @@ fun DashboardScreen(
                                 .minimumInteractiveComponentSize()
                                 .testTag("dashboard_profile_action"),
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Storefront,
-                                contentDescription = stringResource(R.string.dashboard_edit_profile_cd),
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
+                            if (isCloudSignedIn) {
+                                GoogleProfileAvatar(
+                                    photoUrl = userPhotoUrl,
+                                    displayName = userDisplayName,
+                                    email = userEmail,
+                                    size = 34.dp,
+                                    borderColor = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.testTag("dashboard_google_avatar"),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.Storefront,
+                                    contentDescription = stringResource(R.string.dashboard_edit_profile_cd),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
                         }
                     },
                 )

@@ -78,4 +78,11 @@ interface BillingDataStore {
         invoice: Invoice,
         existingInventory: List<InventoryItem>,
     ): Result<Unit>
+
+    suspend fun deleteInvoicesWithStockReversal(
+        userId: String,
+        invoices: List<Invoice>,
+        existingInventory: List<InventoryItem>,
+        relatedMovementIds: List<String> = emptyList(),
+    ): Result<Int>
 }

@@ -224,4 +224,87 @@ class ExampleRobolectricTest {
         assertTrue(inviteMsg.contains(referCode))
         assertTrue(inviteMsg.contains("KhataBill"))
     }
+
+    @Test
+    fun `permanent batch delete reverses stock and purges linked stock movements`() = kotlinx.coroutines.test.runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = com.example.data.LocalBillingStore(context)
+        val uid = com.example.data.LocalBillingStore.OFFLINE_USER_ID
+
+        val itemId = store.saveInventoryItem(
+            uid,
+            InventoryItem(name = "20MM Grit", hsnSac = "251710", unit = "TON", currentStock = 100.0, saleRate = 730.0, gstRate = 5.0),
+        ).getOrThrow()
+
+        val savedInv = store.saveInvoiceWithAutoStock(
+            userId = uid,
+            rawInvoice = Invoice(
+                invoiceNumber = "2001",
+                buyerName = "Test Party",
+                buyerState = "Rajasthan",
+                billType = BillType.SALE.name,
+                items = listOf(
+                    InvoiceLineItem(
+                        inventoryItemId = itemId,
+                        description = "20MM Grit",
+                        hsnSac = "251710",
+                        quantity = 12.5,
+                        rate = 730.0,
+                        unit = "TON",
+                        gstRate = 5.0,
+                    ),
+                ),
+            ),
+            existingInventory = emptyList(),
+            updateStock = true,
+        ).getOrThrow()
+
+        // After sale of 12.5 TON, stock should be 87.5 TON and movement should exist
+        assertEquals(87.5, store.observeInventory(uid).let {
+            (it as kotlinx.coroutines.flow.StateFlow<List<InventoryItem>>).value.first { inv -> inv.id == itemId }.currentStock
+        }, 0.001)
+
+        // Permanently delete in batch
+        val deletedCount = store.deleteInvoicesWithStockReversal(
+            userId = uid,
+            invoices = listOf(savedInv),
+            existingInventory = emptyList(),
+        ).getOrThrow()
+        assertEquals(1, deletedCount)
+
+        val remainingInvoices = (store.observeInvoices(uid) as kotlinx.coroutines.flow.StateFlow<List<Invoice>>).value
+        val remainingMovements = (store.observeStockMovements(uid) as kotlinx.coroutines.flow.StateFlow<List<com.example.model.StockMovement>>).value
+        val restoredStock = (store.observeInventory(uid) as kotlinx.coroutines.flow.StateFlow<List<InventoryItem>>).value
+            .first { it.id == itemId }.currentStock
+
+        assertTrue(remainingInvoices.none { it.id == savedInv.id })
+        assertTrue(remainingMovements.none { it.referenceInvoiceId == savedInv.id })
+        assertEquals(100.0, restoredStock, 0.001)
+    }
+
+    @Test
+    fun `signed in dashboard shows gmail profile avatar`() {
+        composeTestRule.setContent {
+            KhataBillTheme {
+                DashboardScreen(
+                    profileState = UiState.Success(BusinessProfile(companyName = "KhataBill Firm", state = "Rajasthan")),
+                    invoicesState = UiState.Success(emptyList()),
+                    inventoryState = UiState.Success(emptyList()),
+                    onNewSaleBill = {},
+                    onNewPurchaseBill = {},
+                    onOpenBulkUpload = {},
+                    onOpenInventory = {},
+                    onOpenProfile = {},
+                    onOpenInvoice = {},
+                    onOpenAllBills = {},
+                    isCloudSignedIn = true,
+                    userEmail = "user@gmail.com",
+                    userDisplayName = "Rajesh",
+                    userPhotoUrl = "https://lh3.googleusercontent.com/example-photo",
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("dashboard_google_avatar", useUnmergedTree = true).assertIsDisplayed()
+    }
 }

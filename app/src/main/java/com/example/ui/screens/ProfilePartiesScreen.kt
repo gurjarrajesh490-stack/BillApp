@@ -91,6 +91,7 @@ import com.example.model.InvoiceTemplate
 import com.example.model.Party
 import com.example.model.PartyType
 import com.example.model.UiState
+import com.example.ui.components.GoogleProfileAvatar
 import java.io.ByteArrayOutputStream
 
 @Composable
@@ -98,6 +99,8 @@ fun ProfilePartiesScreen(
     profileState: UiState<BusinessProfile?>,
     partiesState: UiState<List<Party>>,
     userEmail: String,
+    userDisplayName: String = "",
+    userPhotoUrl: String = "",
     isCloudSignedIn: Boolean = false,
     isSigningIn: Boolean = false,
     busy: Boolean,
@@ -237,31 +240,59 @@ fun ProfilePartiesScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Settings & Parties", style = MaterialTheme.typography.headlineSmall)
-                    if (isCloudSignedIn && userEmail.isNotBlank()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.VerifiedUser,
-                                contentDescription = "Signed in with Google",
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(14.dp),
-                            )
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (isCloudSignedIn) {
+                        GoogleProfileAvatar(
+                            photoUrl = userPhotoUrl,
+                            displayName = userDisplayName,
+                            email = userEmail,
+                            size = 46.dp,
+                            borderColor = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.testTag("settings_google_avatar"),
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isCloudSignedIn && userDisplayName.isNotBlank()) {
+                                userDisplayName
+                            } else {
+                                "Settings & Parties"
+                            },
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (isCloudSignedIn && userEmail.isNotBlank()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.VerifiedUser,
+                                    contentDescription = "Signed in with Google",
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = userEmail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        } else {
                             Text(
-                                text = userEmail,
+                                text = stringResource(R.string.offline_mode_badge),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = MaterialTheme.colorScheme.tertiary,
                             )
                         }
-                    } else {
-                        Text(
-                            text = stringResource(R.string.offline_mode_badge),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.tertiary,
-                        )
                     }
                 }
                 if (isCloudSignedIn) {

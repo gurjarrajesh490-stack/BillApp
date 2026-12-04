@@ -349,6 +349,7 @@ class LocalBillingStore(context: Context) : BillingDataStore {
         mutex.withLock {
             runCatching {
                 _inventory.value = _inventory.value.filterNot { it.id == itemId }
+                _movements.value = _movements.value.filterNot { it.itemId == itemId }
                 markOfflineDirtyIfNeeded(userId)
                 persistToDisk()
             }
@@ -695,24 +696,56 @@ class LocalBillingStore(context: Context) : BillingDataStore {
         invoice: Invoice,
         existingInventory: List<InventoryItem>,
     ): Result<Unit> =
+        deleteInvoicesWithStockReversal(userId, listOf(invoice), existingInventory).map { Unit }
+
+    override suspend fun deleteInvoicesWithStockReversal(
+        userId: String,
+        invoices: List<Invoice>,
+        existingInventory: List<InventoryItem>,
+        relatedMovementIds: List<String>,
+    ): Result<Int> =
         mutex.withLock {
             runCatching {
-                if (invoice.stockUpdated) {
-                    applyInvoiceStockDeltaInternal(
-                        userId = userId,
-                        invoiceId = invoice.id,
-                        invoiceNo = invoice.invoiceNumber,
-                        partyName = invoice.buyerName,
-                        items = invoice.items,
-                        billType = BillType.fromRaw(invoice.billType),
-                        reverse = true,
-                        autoCreateMissing = false,
-                        source = InvoiceSource.fromRaw(invoice.source),
-                    )
+                val validInvoices = invoices.filter { it.id.isNotBlank() }
+                if (validInvoices.isEmpty()) return@runCatching 0
+
+                val now = Timestamp.now()
+                val invList = _inventory.value.toMutableList()
+                var stockChanged = false
+                for (invoice in validInvoices) {
+                    if (!invoice.stockUpdated) continue
+                    val billType = BillType.fromRaw(invoice.billType)
+                    val baseSign = if (billType == BillType.SALE) -1.0 else 1.0
+                    for (line in invoice.items) {
+                        if (line.quantity <= 0.0 || line.description.isBlank()) continue
+                        val matchIdx = line.inventoryItemId.takeIf { it.isNotBlank() }
+                            ?.let { targetId -> invList.indexOfFirst { it.id == targetId } }
+                            ?.takeIf { it >= 0 }
+                            ?: invList.indexOfFirst {
+                                it.name.trim().equals(line.description.trim(), ignoreCase = true)
+                            }
+                        if (matchIdx >= 0) {
+                            val matched = invList[matchIdx]
+                            val reverseDelta = IndianGstCalculator.round3(line.quantity * baseSign * -1.0)
+                            val newBalance = IndianGstCalculator.round3(matched.currentStock + reverseDelta)
+                            invList[matchIdx] = matched.copy(currentStock = newBalance, updatedAt = now)
+                            stockChanged = true
+                        }
+                    }
                 }
-                _invoices.value = _invoices.value.filterNot { it.id == invoice.id }
+                if (stockChanged) {
+                    _inventory.value = invList.sortedBy { it.name.lowercase(Locale.US) }
+                }
+
+                val deletedIds = validInvoices.map { it.id }.toSet()
+                val relatedMovIds = relatedMovementIds.filter { it.isNotBlank() }.toSet()
+                _invoices.value = _invoices.value.filterNot { it.id in deletedIds }
+                _movements.value = _movements.value.filterNot {
+                    it.referenceInvoiceId in deletedIds || it.id in relatedMovIds
+                }
                 markOfflineDirtyIfNeeded(userId)
                 persistToDisk()
+                validInvoices.size
             }
         }
 

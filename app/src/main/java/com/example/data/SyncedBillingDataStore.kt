@@ -85,20 +85,38 @@ class SyncedBillingDataStore(
     override suspend fun saveParty(userId: String, party: Party): Result<Unit> =
         cloud.saveParty(userId, party)
 
-    override suspend fun deleteParty(userId: String, partyId: String): Result<Unit> =
-        cloud.deleteParty(userId, partyId)
+    override suspend fun deleteParty(userId: String, partyId: String): Result<Unit> {
+        val result = cloud.deleteParty(userId, partyId)
+        if (result.isSuccess) {
+            local.deleteParty(userId, partyId)
+            local.markOfflineWritesSynced(userId)
+        }
+        return result
+    }
 
     override suspend fun saveShippingAddress(userId: String, shipping: SavedShippingAddress): Result<Unit> =
         cloud.saveShippingAddress(userId, shipping)
 
-    override suspend fun deleteShippingAddress(userId: String, addressId: String): Result<Unit> =
-        cloud.deleteShippingAddress(userId, addressId)
+    override suspend fun deleteShippingAddress(userId: String, addressId: String): Result<Unit> {
+        val result = cloud.deleteShippingAddress(userId, addressId)
+        if (result.isSuccess) {
+            local.deleteShippingAddress(userId, addressId)
+            local.markOfflineWritesSynced(userId)
+        }
+        return result
+    }
 
     override suspend fun saveVehicle(userId: String, vehicle: SavedVehicle): Result<Unit> =
         cloud.saveVehicle(userId, vehicle)
 
-    override suspend fun deleteVehicle(userId: String, vehicleId: String): Result<Unit> =
-        cloud.deleteVehicle(userId, vehicleId)
+    override suspend fun deleteVehicle(userId: String, vehicleId: String): Result<Unit> {
+        val result = cloud.deleteVehicle(userId, vehicleId)
+        if (result.isSuccess) {
+            local.deleteVehicle(userId, vehicleId)
+            local.markOfflineWritesSynced(userId)
+        }
+        return result
+    }
 
     override suspend fun saveInventoryItem(userId: String, item: InventoryItem): Result<String> =
         cloud.saveInventoryItem(userId, item)
@@ -110,8 +128,14 @@ class SyncedBillingDataStore(
         note: String,
     ): Result<Unit> = cloud.adjustStockManually(userId, item, deltaQty, note)
 
-    override suspend fun deleteInventoryItem(userId: String, itemId: String): Result<Unit> =
-        cloud.deleteInventoryItem(userId, itemId)
+    override suspend fun deleteInventoryItem(userId: String, itemId: String): Result<Unit> {
+        val result = cloud.deleteInventoryItem(userId, itemId)
+        if (result.isSuccess) {
+            local.deleteInventoryItem(userId, itemId)
+            local.markOfflineWritesSynced(userId)
+        }
+        return result
+    }
 
     override suspend fun saveInvoiceWithAutoStock(
         userId: String,
@@ -185,7 +209,32 @@ class SyncedBillingDataStore(
         userId: String,
         invoice: Invoice,
         existingInventory: List<InventoryItem>,
-    ): Result<Unit> = cloud.deleteInvoiceWithStockReversal(userId, invoice, existingInventory)
+    ): Result<Unit> =
+        deleteInvoicesWithStockReversal(userId, listOf(invoice), existingInventory).map { Unit }
+
+    override suspend fun deleteInvoicesWithStockReversal(
+        userId: String,
+        invoices: List<Invoice>,
+        existingInventory: List<InventoryItem>,
+        relatedMovementIds: List<String>,
+    ): Result<Int> {
+        val cloudResult = cloud.deleteInvoicesWithStockReversal(
+            userId = userId,
+            invoices = invoices,
+            existingInventory = existingInventory,
+            relatedMovementIds = relatedMovementIds,
+        )
+        if (cloudResult.isSuccess) {
+            local.deleteInvoicesWithStockReversal(
+                userId = userId,
+                invoices = invoices,
+                existingInventory = existingInventory,
+                relatedMovementIds = relatedMovementIds,
+            )
+            local.markOfflineWritesSynced(userId)
+        }
+        return cloudResult
+    }
 
     /**
      * Merges offline-created/restored data from [LocalBillingStore] into Firestore `users/{userId}/...`

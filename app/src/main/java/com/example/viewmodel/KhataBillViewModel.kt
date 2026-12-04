@@ -589,20 +589,28 @@ class KhataBillViewModel(
         }
     }
 
+    private fun movementIdsForInvoices(invoiceIds: Set<String>): List<String> {
+        val loadedMovements = (stockMovementsState.value as? UiState.Success)?.data ?: return emptyList()
+        return loadedMovements
+            .filter { it.referenceInvoiceId in invoiceIds }
+            .map { it.id }
+    }
+
     fun deleteInvoice(invoice: Invoice, onDeleted: () -> Unit = {}) {
         viewModelScope.launch {
             _busy.value = true
-            val result = repository.deleteInvoiceWithStockReversal(
+            val result = repository.deleteInvoicesWithStockReversal(
                 userId = currentUserId,
-                invoice = invoice,
+                invoices = listOf(invoice),
                 existingInventory = currentInventoryList(),
+                relatedMovementIds = movementIdsForInvoices(setOf(invoice.id)),
             )
             _busy.value = false
             result.onSuccess {
                 _snackbarMessage.value = if (invoice.stockUpdated) {
-                    "Bill #${invoice.invoiceNumber} deleted & stock reversed"
+                    "Bill #${invoice.invoiceNumber} permanently deleted & stock reversed"
                 } else {
-                    "Bill #${invoice.invoiceNumber} deleted"
+                    "Bill #${invoice.invoiceNumber} permanently deleted"
                 }
                 onDeleted()
             }.onFailure { err ->
@@ -615,24 +623,21 @@ class KhataBillViewModel(
         if (invoices.isEmpty()) return
         viewModelScope.launch {
             _busy.value = true
-            var deletedCount = 0
-            var failedCount = 0
-            for (inv in invoices) {
-                val res = repository.deleteInvoiceWithStockReversal(
-                    userId = currentUserId,
-                    invoice = inv,
-                    existingInventory = currentInventoryList(),
-                )
-                if (res.isSuccess) deletedCount++ else failedCount++
-            }
+            val targetIds = invoices.map { it.id }.toSet()
+            val result = repository.deleteInvoicesWithStockReversal(
+                userId = currentUserId,
+                invoices = invoices,
+                existingInventory = currentInventoryList(),
+                relatedMovementIds = movementIdsForInvoices(targetIds),
+            )
             _busy.value = false
-            _snackbarMessage.value = when {
-                failedCount == 0 -> "Deleted $deletedCount selected bill(s)"
-                deletedCount > 0 -> "Deleted $deletedCount bill(s), $failedCount failed"
-                else -> "Failed to delete selected bills"
-            }
-            if (deletedCount > 0) {
-                onDeleted()
+            result.onSuccess { deletedCount ->
+                _snackbarMessage.value = "Permanently deleted $deletedCount selected bill(s)"
+                if (deletedCount > 0) {
+                    onDeleted()
+                }
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Failed to delete selected bills"
             }
         }
     }

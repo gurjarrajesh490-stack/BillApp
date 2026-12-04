@@ -678,7 +678,19 @@ class KhataBillRepository(
         return try {
             val uid = requireUserId(userId)
             require(itemId.isNotBlank())
-            inventoryCol(uid).document(itemId).delete().await()
+            val relatedMovementRefs = runCatching {
+                movementsCol(uid).whereEqualTo("itemId", itemId).get().await().documents.map { it.reference }
+            }.getOrDefault(emptyList())
+
+            val allDeletes = buildList {
+                add(inventoryCol(uid).document(itemId))
+                addAll(relatedMovementRefs)
+            }
+            allDeletes.chunked(450).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { ref -> batch.delete(ref) }
+                batch.commit().await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1049,28 +1061,112 @@ class KhataBillRepository(
         userId: String,
         invoice: Invoice,
         existingInventory: List<InventoryItem>,
-    ): Result<Unit> {
-        val path = "users/$userId/invoices/${invoice.id}"
+    ): Result<Unit> =
+        deleteInvoicesWithStockReversal(userId, listOf(invoice), existingInventory).map { Unit }
+
+    override suspend fun deleteInvoicesWithStockReversal(
+        userId: String,
+        invoices: List<Invoice>,
+        existingInventory: List<InventoryItem>,
+        relatedMovementIds: List<String>,
+    ): Result<Int> {
+        val validInvoices = invoices.filter { it.id.isNotBlank() }
+        if (validInvoices.isEmpty()) return Result.success(0)
+        val path = if (validInvoices.size == 1) {
+            "users/$userId/invoices/${validInvoices.first().id}"
+        } else {
+            "users/$userId/invoices"
+        }
         return try {
             val uid = requireUserId(userId)
-            require(invoice.id.isNotBlank())
-            if (invoice.stockUpdated) {
-                val invCache = existingInventory.associateBy { it.id }.toMutableMap()
-                applyInvoiceStockDelta(
-                    uid = uid,
-                    invoiceId = invoice.id,
-                    invoiceNo = invoice.invoiceNumber,
-                    partyName = invoice.buyerName,
-                    items = invoice.items,
-                    billType = BillType.fromRaw(invoice.billType),
-                    reverse = true,
-                    invCache = invCache,
-                    autoCreateMissing = false,
-                    source = InvoiceSource.fromRaw(invoice.source),
+
+            // 1. Aggregate net stock reversals in memory (NO extra REVERSAL docs written to Firebase!)
+            val invById = existingInventory.associateBy { it.id }
+            val stockDeltasByItemId = linkedMapOf<String, Double>()
+            for (invoice in validInvoices) {
+                if (!invoice.stockUpdated) continue
+                val billType = BillType.fromRaw(invoice.billType)
+                val baseSign = if (billType == BillType.SALE) -1.0 else 1.0
+                for (line in invoice.items) {
+                    if (line.quantity <= 0.0 || line.description.isBlank()) continue
+                    val matched = line.inventoryItemId.takeIf { it.isNotBlank() }?.let { invById[it] }
+                        ?: existingInventory.firstOrNull {
+                            it.name.trim().equals(line.description.trim(), ignoreCase = true)
+                        }
+                    if (matched != null) {
+                        val reverseDelta = IndianGstCalculator.round3(line.quantity * baseSign * -1.0)
+                        stockDeltasByItemId[matched.id] = IndianGstCalculator.round3(
+                            (stockDeltasByItemId[matched.id] ?: 0.0) + reverseDelta,
+                        )
+                    }
+                }
+            }
+
+            // 2. Collect all stock_movements linked to the deleted invoices so ZERO orphan records stay in Firebase
+            val movementIdsToDelete = linkedSetOf<String>()
+            relatedMovementIds.filterTo(movementIdsToDelete) { it.isNotBlank() }
+            val deletedInvoiceIds = validInvoices.map { it.id }.distinct()
+            if (movementIdsToDelete.isEmpty()) {
+                for (idChunk in deletedInvoiceIds.chunked(30)) {
+                    val snap = runCatching {
+                        movementsCol(uid).whereIn("referenceInvoiceId", idChunk).get().await()
+                    }.getOrNull()
+                    snap?.documents?.forEach { doc -> movementIdsToDelete.add(doc.id) }
+                }
+            }
+
+            // 3. Build atomic Firestore WriteBatch operations (permanent deletes + net stock balance updates)
+            val stockUpdates = stockDeltasByItemId.mapNotNull { (itemId, delta) ->
+                val item = invById[itemId] ?: return@mapNotNull null
+                if (delta == 0.0) return@mapNotNull null
+                val newBalance = IndianGstCalculator.round3(item.currentStock + delta)
+                inventoryCol(uid).document(itemId) to mapOf(
+                    "currentStock" to newBalance,
+                    "updatedAt" to FieldValue.serverTimestamp(),
                 )
             }
-            invoicesCol(uid).document(invoice.id).delete().await()
-            Result.success(Unit)
+            val docRefsToDelete = buildList {
+                deletedInvoiceIds.forEach { invId -> add(invoicesCol(uid).document(invId)) }
+                movementIdsToDelete.forEach { movId -> add(movementsCol(uid).document(movId)) }
+            }
+
+            // Commit in chunks of 450 ops (single batch for typical deletes!)
+            var opsInBatch = 0
+            var batch = db.batch()
+            suspend fun flushBatch() {
+                if (opsInBatch > 0) {
+                    batch.commit().await()
+                    batch = db.batch()
+                    opsInBatch = 0
+                }
+            }
+
+            try {
+                for ((ref, updateMap) in stockUpdates) {
+                    batch.update(ref, updateMap)
+                    opsInBatch++
+                    if (opsInBatch >= 450) flushBatch()
+                }
+                for (ref in docRefsToDelete) {
+                    batch.delete(ref)
+                    opsInBatch++
+                    if (opsInBatch >= 450) flushBatch()
+                }
+                flushBatch()
+            } catch (notFoundErr: FirebaseFirestoreException) {
+                if (notFoundErr.code == FirebaseFirestoreException.Code.NOT_FOUND && stockUpdates.isNotEmpty()) {
+                    // An inventory item was already removed; permanently delete invoices & movements cleanly
+                    docRefsToDelete.chunked(450).forEach { chunk ->
+                        val fallbackBatch = db.batch()
+                        chunk.forEach { ref -> fallbackBatch.delete(ref) }
+                        fallbackBatch.commit().await()
+                    }
+                } else {
+                    throw notFoundErr
+                }
+            }
+
+            Result.success(validInvoices.size)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
