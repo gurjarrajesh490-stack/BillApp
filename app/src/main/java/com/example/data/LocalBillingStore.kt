@@ -11,6 +11,8 @@ import com.example.model.InvoiceTemplate
 import com.example.model.Party
 import com.example.model.PartyType
 import com.example.model.PaymentStatus
+import com.example.model.SavedShippingAddress
+import com.example.model.SavedVehicle
 import com.example.model.StockMovement
 import com.example.model.StockMovementType
 import com.example.util.BackupRestoreManager
@@ -46,6 +48,14 @@ class LocalBillingStore(context: Context) : BillingDataStore {
     private val _inventory = MutableStateFlow<List<InventoryItem>>(emptyList())
     private val _invoices = MutableStateFlow<List<Invoice>>(emptyList())
     private val _movements = MutableStateFlow<List<StockMovement>>(emptyList())
+    private val _shippingAddresses = MutableStateFlow<List<SavedShippingAddress>>(emptyList())
+    private val _vehicles = MutableStateFlow<List<SavedVehicle>>(emptyList())
+
+    @Volatile
+    private var pendingOfflineWrites: Boolean = false
+
+    @Volatile
+    private var lastSyncedUid: String = ""
 
     init {
         loadFromDiskSync()
@@ -56,6 +66,84 @@ class LocalBillingStore(context: Context) : BillingDataStore {
     override fun observeInventory(userId: String): Flow<List<InventoryItem>> = _inventory.asStateFlow()
     override fun observeParties(userId: String): Flow<List<Party>> = _parties.asStateFlow()
     override fun observeStockMovements(userId: String): Flow<List<StockMovement>> = _movements.asStateFlow()
+    override fun observeShippingAddresses(userId: String): Flow<List<SavedShippingAddress>> = _shippingAddresses.asStateFlow()
+    override fun observeVehicles(userId: String): Flow<List<SavedVehicle>> = _vehicles.asStateFlow()
+
+    fun hasPendingOfflineWrites(): Boolean = pendingOfflineWrites && hasAnyLocalData()
+
+    fun hasAnyLocalData(): Boolean =
+        _profile.value != null ||
+            _parties.value.isNotEmpty() ||
+            _inventory.value.isNotEmpty() ||
+            _invoices.value.isNotEmpty() ||
+            _shippingAddresses.value.isNotEmpty() ||
+            _vehicles.value.isNotEmpty()
+
+    suspend fun snapshotAsBackupBundle(): BillingBackupBundle = mutex.withLock {
+        val nextCounter = BackupRestoreManager.computeNextInvoiceCounter(
+            profileNextCounter = _profile.value?.nextInvoiceNumber,
+            invoices = _invoices.value,
+        )
+        BillingBackupBundle(
+            latestInvoiceCounter = nextCounter,
+            businessProfile = _profile.value?.copy(nextInvoiceNumber = nextCounter),
+            parties = _parties.value,
+            inventory = _inventory.value,
+            invoices = _invoices.value,
+            savedShippingAddresses = _shippingAddresses.value,
+            savedVehicles = _vehicles.value,
+        )
+    }
+
+    suspend fun markOfflineWritesSynced(uid: String) = mutex.withLock {
+        pendingOfflineWrites = false
+        lastSyncedUid = uid
+        persistToDisk()
+    }
+
+    suspend fun mirrorProfileFromCloud(uid: String, profile: BusinessProfile?) = mutex.withLock {
+        if (profile != null) {
+            _profile.value = profile
+            lastSyncedUid = uid
+            persistToDisk()
+        }
+    }
+
+    suspend fun mirrorPartiesFromCloud(uid: String, parties: List<Party>) = mutex.withLock {
+        _parties.value = parties
+        lastSyncedUid = uid
+        persistToDisk()
+    }
+
+    suspend fun mirrorInventoryFromCloud(uid: String, inventory: List<InventoryItem>) = mutex.withLock {
+        _inventory.value = inventory
+        lastSyncedUid = uid
+        persistToDisk()
+    }
+
+    suspend fun mirrorInvoicesFromCloud(uid: String, invoices: List<Invoice>) = mutex.withLock {
+        _invoices.value = invoices
+        lastSyncedUid = uid
+        persistToDisk()
+    }
+
+    suspend fun mirrorMovementsFromCloud(uid: String, movements: List<StockMovement>) = mutex.withLock {
+        _movements.value = movements.take(300)
+        lastSyncedUid = uid
+        persistToDisk()
+    }
+
+    suspend fun mirrorShippingAddressesFromCloud(uid: String, list: List<SavedShippingAddress>) = mutex.withLock {
+        _shippingAddresses.value = list
+        lastSyncedUid = uid
+        persistToDisk()
+    }
+
+    suspend fun mirrorVehiclesFromCloud(uid: String, list: List<SavedVehicle>) = mutex.withLock {
+        _vehicles.value = list
+        lastSyncedUid = uid
+        persistToDisk()
+    }
 
     override suspend fun saveProfile(userId: String, profile: BusinessProfile): Result<Unit> =
         mutex.withLock {
@@ -87,6 +175,7 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                     updatedAt = now,
                 )
                 _profile.value = saved
+                markOfflineDirtyIfNeeded(userId)
                 persistToDisk()
             }
         }
@@ -119,6 +208,7 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                 )
                 if (existingIdx >= 0) list[existingIdx] = saved else list.add(saved)
                 _parties.value = list.sortedBy { it.name.lowercase(Locale.US) }
+                markOfflineDirtyIfNeeded(userId)
                 persistToDisk()
             }
         }
@@ -127,6 +217,86 @@ class LocalBillingStore(context: Context) : BillingDataStore {
         mutex.withLock {
             runCatching {
                 _parties.value = _parties.value.filterNot { it.id == partyId }
+                markOfflineDirtyIfNeeded(userId)
+                persistToDisk()
+            }
+        }
+
+    override suspend fun saveShippingAddress(userId: String, shipping: SavedShippingAddress): Result<Unit> =
+        mutex.withLock {
+            runCatching {
+                val cleanName = shipping.name.trim().take(150)
+                val cleanAddress = shipping.address.trim().take(300)
+                val cleanState = shipping.state.trim().take(100)
+                require(cleanName.isNotEmpty() || cleanAddress.isNotEmpty()) {
+                    "Shipping name or address is required."
+                }
+                val now = Timestamp.now()
+                val list = _shippingAddresses.value.toMutableList()
+                val key = "${cleanName.lowercase(Locale.US)}|${cleanAddress.lowercase(Locale.US)}"
+                val existingIdx = list.indexOfFirst {
+                    (shipping.id.isNotBlank() && it.id == shipping.id) ||
+                        "${it.name.trim().lowercase(Locale.US)}|${it.address.trim().lowercase(Locale.US)}" == key
+                }
+                val id = if (existingIdx >= 0) list[existingIdx].id else shipping.id.ifBlank { newId() }
+                val saved = SavedShippingAddress(
+                    id = id,
+                    userId = userId,
+                    name = cleanName,
+                    address = cleanAddress,
+                    state = cleanState,
+                    createdAt = if (existingIdx >= 0) list[existingIdx].createdAt ?: now else now,
+                    updatedAt = now,
+                )
+                if (existingIdx >= 0) list[existingIdx] = saved else list.add(0, saved)
+                _shippingAddresses.value = list.sortedBy { it.name.ifBlank { it.address }.lowercase(Locale.US) }
+                markOfflineDirtyIfNeeded(userId)
+                persistToDisk()
+            }
+        }
+
+    override suspend fun deleteShippingAddress(userId: String, addressId: String): Result<Unit> =
+        mutex.withLock {
+            runCatching {
+                _shippingAddresses.value = _shippingAddresses.value.filterNot { it.id == addressId }
+                markOfflineDirtyIfNeeded(userId)
+                persistToDisk()
+            }
+        }
+
+    override suspend fun saveVehicle(userId: String, vehicle: SavedVehicle): Result<Unit> =
+        mutex.withLock {
+            runCatching {
+                val cleanNo = vehicle.vehicleNumber.trim().uppercase(Locale.US).replace(" ", "").take(40)
+                val cleanNote = vehicle.driverOrNote.trim().take(100)
+                require(cleanNo.isNotEmpty()) { "Vehicle number is required." }
+                val now = Timestamp.now()
+                val list = _vehicles.value.toMutableList()
+                val existingIdx = list.indexOfFirst {
+                    (vehicle.id.isNotBlank() && it.id == vehicle.id) ||
+                        it.vehicleNumber.trim().equals(cleanNo, ignoreCase = true)
+                }
+                val id = if (existingIdx >= 0) list[existingIdx].id else vehicle.id.ifBlank { newId() }
+                val saved = SavedVehicle(
+                    id = id,
+                    userId = userId,
+                    vehicleNumber = cleanNo,
+                    driverOrNote = cleanNote.ifBlank { if (existingIdx >= 0) list[existingIdx].driverOrNote else "" },
+                    createdAt = if (existingIdx >= 0) list[existingIdx].createdAt ?: now else now,
+                    updatedAt = now,
+                )
+                if (existingIdx >= 0) list[existingIdx] = saved else list.add(0, saved)
+                _vehicles.value = list.sortedBy { it.vehicleNumber }
+                markOfflineDirtyIfNeeded(userId)
+                persistToDisk()
+            }
+        }
+
+    override suspend fun deleteVehicle(userId: String, vehicleId: String): Result<Unit> =
+        mutex.withLock {
+            runCatching {
+                _vehicles.value = _vehicles.value.filterNot { it.id == vehicleId }
+                markOfflineDirtyIfNeeded(userId)
                 persistToDisk()
             }
         }
@@ -135,6 +305,7 @@ class LocalBillingStore(context: Context) : BillingDataStore {
         mutex.withLock {
             runCatching {
                 val id = upsertInventoryInternal(userId, item, recordOpeningMovement = item.id.isBlank())
+                markOfflineDirtyIfNeeded(userId)
                 persistToDisk()
                 id
             }
@@ -169,6 +340,7 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                     balanceAfter = newBalance,
                     note = note.trim().ifBlank { if (deltaQty >= 0) "Manual stock added" else "Manual stock reduced" },
                 )
+                markOfflineDirtyIfNeeded(userId)
                 persistToDisk()
             }
         }
@@ -177,6 +349,7 @@ class LocalBillingStore(context: Context) : BillingDataStore {
         mutex.withLock {
             runCatching {
                 _inventory.value = _inventory.value.filterNot { it.id == itemId }
+                markOfflineDirtyIfNeeded(userId)
                 persistToDisk()
             }
         }
@@ -263,6 +436,7 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                 if (!isEdit && incrementProfileCounter) {
                     bumpInvoiceCounterInternal(userId, finalInvoice.invoiceNumber)
                 }
+                markOfflineDirtyIfNeeded(userId)
                 persistToDisk()
                 finalInvoice
             }
@@ -320,6 +494,7 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                     )
                     updateProfileCounterInternal(userId, nextCounter)
                 }
+                markOfflineDirtyIfNeeded(userId)
                 persistToDisk()
                 count
             }
@@ -452,6 +627,34 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                     updatedAt = now,
                 )
 
+                // 6. Merge Saved Shipping Addresses & Vehicles
+                if (bundle.savedShippingAddresses.isNotEmpty()) {
+                    val shipList = _shippingAddresses.value.toMutableList()
+                    for (ship in bundle.savedShippingAddresses) {
+                        val key = "${ship.name.trim().lowercase(Locale.US)}|${ship.address.trim().lowercase(Locale.US)}"
+                        val idx = shipList.indexOfFirst {
+                            "${it.name.trim().lowercase(Locale.US)}|${it.address.trim().lowercase(Locale.US)}" == key
+                        }
+                        val id = if (idx >= 0) shipList[idx].id else ship.id.ifBlank { newId() }
+                        val merged = ship.copy(id = id, userId = userId, createdAt = now, updatedAt = now)
+                        if (idx >= 0) shipList[idx] = merged else shipList.add(merged)
+                    }
+                    _shippingAddresses.value = shipList.sortedBy { it.name.ifBlank { it.address }.lowercase(Locale.US) }
+                }
+                if (bundle.savedVehicles.isNotEmpty()) {
+                    val vehList = _vehicles.value.toMutableList()
+                    for (veh in bundle.savedVehicles) {
+                        val cleanNo = veh.vehicleNumber.trim().uppercase(Locale.US).replace(" ", "")
+                        if (cleanNo.isBlank()) continue
+                        val idx = vehList.indexOfFirst { it.vehicleNumber.equals(cleanNo, ignoreCase = true) }
+                        val id = if (idx >= 0) vehList[idx].id else veh.id.ifBlank { newId() }
+                        val merged = veh.copy(id = id, userId = userId, vehicleNumber = cleanNo, createdAt = now, updatedAt = now)
+                        if (idx >= 0) vehList[idx] = merged else vehList.add(merged)
+                    }
+                    _vehicles.value = vehList.sortedBy { it.vehicleNumber }
+                }
+
+                markOfflineDirtyIfNeeded(userId)
                 persistToDisk()
                 RestoreSummary(
                     restoredInvoices = restoredInvoicesCount,
@@ -482,6 +685,7 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                         inv
                     }
                 }
+                markOfflineDirtyIfNeeded(userId)
                 persistToDisk()
             }
         }
@@ -507,9 +711,16 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                     )
                 }
                 _invoices.value = _invoices.value.filterNot { it.id == invoice.id }
+                markOfflineDirtyIfNeeded(userId)
                 persistToDisk()
             }
         }
+
+    private fun markOfflineDirtyIfNeeded(userId: String) {
+        if (userId == OFFLINE_USER_ID) {
+            pendingOfflineWrites = true
+        }
+    }
 
     // --- INTERNAL HELPERS ---
 
@@ -753,9 +964,22 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                 it.copy(id = it.id.ifBlank { newId() }, userId = OFFLINE_USER_ID, createdAt = now, updatedAt = now)
             }.sortedBy { it.name.lowercase(Locale.US) }
             _invoices.value = normalizedInvoices
+            _shippingAddresses.value = bundle.savedShippingAddresses.map {
+                it.copy(id = it.id.ifBlank { newId() }, userId = OFFLINE_USER_ID, createdAt = now, updatedAt = now)
+            }.sortedBy { it.name.ifBlank { it.address }.lowercase(Locale.US) }
+            _vehicles.value = bundle.savedVehicles.map {
+                it.copy(id = it.id.ifBlank { newId() }, userId = OFFLINE_USER_ID, createdAt = now, updatedAt = now)
+            }.sortedBy { it.vehicleNumber }
 
-            // Load stock movements if present
+            // Load stock movements & sync state metadata if present
             val root = JSONObject(raw)
+            lastSyncedUid = root.optString("lastSyncedUid", "")
+            pendingOfflineWrites = if (root.has("pendingOfflineWrites")) {
+                root.optBoolean("pendingOfflineWrites", false)
+            } else {
+                // Legacy offline store created before cloud mirroring existed: mark eligible for 1-time cloud merge
+                lastSyncedUid.isBlank() && hasAnyLocalData()
+            }
             val movesArr = root.optJSONArray("stockMovements") ?: JSONArray()
             _movements.value = buildList {
                 for (i in 0 until movesArr.length()) {
@@ -790,15 +1014,21 @@ class LocalBillingStore(context: Context) : BillingDataStore {
             parties = _parties.value,
             inventory = _inventory.value,
             invoices = _invoices.value,
+            savedShippingAddresses = _shippingAddresses.value,
+            savedVehicles = _vehicles.value,
         )
         val movementsSnapshot = _movements.value
+        val pendingFlag = pendingOfflineWrites
+        val syncedUidSnapshot = lastSyncedUid
         withContext(Dispatchers.IO) {
             runCatching {
                 val root = JSONObject(baseJson)
+                root.put("pendingOfflineWrites", pendingFlag)
+                root.put("lastSyncedUid", syncedUidSnapshot)
                 root.put(
                     "stockMovements",
                     JSONArray().apply {
-                        movementsSnapshot.take(200).forEach { m ->
+                        movementsSnapshot.take(300).forEach { m ->
                             put(
                                 JSONObject().apply {
                                     put("id", m.id)

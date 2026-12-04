@@ -14,6 +14,8 @@ import com.example.model.InvoiceTemplate
 import com.example.model.Party
 import com.example.model.PartyType
 import com.example.model.PaymentStatus
+import com.example.model.SavedShippingAddress
+import com.example.model.SavedVehicle
 import com.example.model.TaxType
 import org.json.JSONArray
 import org.json.JSONObject
@@ -30,6 +32,8 @@ data class BillingBackupBundle(
     val parties: List<Party> = emptyList(),
     val inventory: List<InventoryItem> = emptyList(),
     val invoices: List<Invoice> = emptyList(),
+    val savedShippingAddresses: List<SavedShippingAddress> = emptyList(),
+    val savedVehicles: List<SavedVehicle> = emptyList(),
 ) {
     companion object {
         const val FORMAT_V1 = "khatabill_backup_v1"
@@ -82,6 +86,8 @@ object BackupRestoreManager {
         parties: List<Party>,
         inventory: List<InventoryItem>,
         invoices: List<Invoice>,
+        savedShippingAddresses: List<SavedShippingAddress> = emptyList(),
+        savedVehicles: List<SavedVehicle> = emptyList(),
     ): String {
         val exportedAt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date())
         val latestCounter = computeNextInvoiceCounter(profile?.nextInvoiceNumber, invoices)
@@ -103,6 +109,33 @@ object BackupRestoreManager {
             put("invoices", JSONArray().apply {
                 invoices.forEach { put(encodeInvoice(it)) }
             })
+            if (savedShippingAddresses.isNotEmpty()) {
+                put("savedShippingAddresses", JSONArray().apply {
+                    savedShippingAddresses.forEach { s ->
+                        put(
+                            JSONObject().apply {
+                                put("id", s.id)
+                                put("name", s.name)
+                                put("address", s.address)
+                                put("state", s.state)
+                            },
+                        )
+                    }
+                })
+            }
+            if (savedVehicles.isNotEmpty()) {
+                put("savedVehicles", JSONArray().apply {
+                    savedVehicles.forEach { v ->
+                        put(
+                            JSONObject().apply {
+                                put("id", v.id)
+                                put("vehicleNumber", v.vehicleNumber)
+                                put("driverOrNote", v.driverOrNote)
+                            },
+                        )
+                    }
+                })
+            }
         }
         return root.toString(2)
     }
@@ -203,11 +236,51 @@ object BackupRestoreManager {
             }
         }
 
+        val shippingArr = root.optJSONArray("savedShippingAddresses") ?: JSONArray()
+        val parsedShipping = buildList {
+            for (i in 0 until shippingArr.length()) {
+                shippingArr.optJSONObject(i)?.let { obj ->
+                    val name = obj.optString("name", "").trim()
+                    val addr = obj.optString("address", "").trim()
+                    if (name.isNotBlank() || addr.isNotBlank()) {
+                        add(
+                            SavedShippingAddress(
+                                id = obj.optString("id", "").trim(),
+                                name = name,
+                                address = addr,
+                                state = obj.optString("state", "").trim(),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
+        val vehiclesArr = root.optJSONArray("savedVehicles") ?: JSONArray()
+        val parsedVehicles = buildList {
+            for (i in 0 until vehiclesArr.length()) {
+                vehiclesArr.optJSONObject(i)?.let { obj ->
+                    val vNo = obj.optString("vehicleNumber", "").trim().uppercase(Locale.US)
+                    if (vNo.isNotBlank()) {
+                        add(
+                            SavedVehicle(
+                                id = obj.optString("id", "").trim(),
+                                vehicleNumber = vNo,
+                                driverOrNote = obj.optString("driverOrNote", "").trim(),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
         require(
             parsedProfile != null ||
                 parsedParties.isNotEmpty() ||
                 parsedInventory.isNotEmpty() ||
-                parsedInvoices.isNotEmpty(),
+                parsedInvoices.isNotEmpty() ||
+                parsedShipping.isNotEmpty() ||
+                parsedVehicles.isNotEmpty(),
         ) {
             "This JSON file does not contain any recognizable billing backup data."
         }
@@ -228,6 +301,8 @@ object BackupRestoreManager {
             parties = parsedParties,
             inventory = parsedInventory,
             invoices = parsedInvoices,
+            savedShippingAddresses = parsedShipping,
+            savedVehicles = parsedVehicles,
         )
     }
 

@@ -157,6 +157,33 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()" }
       },
       "required": ["userId", "itemId", "itemName", "unit", "movementType", "quantityDelta", "balanceAfter", "createdAt"]
+    },
+    "SavedShippingAddress": {
+      "title": "SavedShippingAddress",
+      "description": "Reusable consignee / shipping site address synced per user across devices.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "name": { "type": "string", "description": "Consignee or site name" },
+        "address": { "type": "string", "description": "Shipping address" },
+        "state": { "type": "string", "description": "Shipping state" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "createdAt", "updatedAt"]
+    },
+    "SavedVehicle": {
+      "title": "SavedVehicle",
+      "description": "Reusable vehicle / Gadi number synced per user across devices.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "vehicleNumber": { "type": "string", "description": "Uppercase vehicle registration number" },
+        "driverOrNote": { "type": "string", "description": "Optional driver name or vehicle note" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "vehicleNumber", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -179,6 +206,14 @@
     "/users/{userId}/stock_movements/{movementId}": {
       "schema": { "$ref": "#/entities/StockMovement" },
       "description": "Owner-scoped immutable stock movement ledger."
+    },
+    "/users/{userId}/shipping_addresses/{addressId}": {
+      "schema": { "$ref": "#/entities/SavedShippingAddress" },
+      "description": "Owner-scoped saved consignee / shipping site addresses."
+    },
+    "/users/{userId}/vehicles/{vehicleId}": {
+      "schema": { "$ref": "#/entities/SavedVehicle" },
+      "description": "Owner-scoped saved transport vehicles (Gadi numbers)."
     }
   }
 }

@@ -14,6 +14,8 @@ import com.example.model.InvoiceTemplate
 import com.example.model.Party
 import com.example.model.PartyType
 import com.example.model.PaymentStatus
+import com.example.model.SavedShippingAddress
+import com.example.model.SavedVehicle
 import com.example.model.StockMovement
 import com.example.model.StockMovementType
 import com.example.model.TaxType
@@ -63,6 +65,8 @@ class KhataBillRepository(
     private fun inventoryCol(uid: String) = userDoc(uid).collection("inventory")
     private fun invoicesCol(uid: String) = userDoc(uid).collection("invoices")
     private fun movementsCol(uid: String) = userDoc(uid).collection("stock_movements")
+    private fun shippingAddressesCol(uid: String) = userDoc(uid).collection("shipping_addresses")
+    private fun vehiclesCol(uid: String) = userDoc(uid).collection("vehicles")
 
     // --- REALTIME SNAPSHOT OBSERVERS ---
 
@@ -143,10 +147,43 @@ class KhataBillRepository(
         emitAll(
             movementsCol(uid)
                 .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(150)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(StockMovement::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    logStreamError(error, OperationType.LIST, path, uid)
+                    throw error
+                },
+        )
+    }
+
+    override fun observeShippingAddresses(userId: String): Flow<List<SavedShippingAddress>> = flow {
+        val uid = requireUserId(userId)
+        val path = "users/$uid/shipping_addresses"
+        emitAll(
+            shippingAddressesCol(uid)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(SavedShippingAddress::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.name.ifBlank { it.address }.lowercase(Locale.US) }
+                }
+                .catch { error ->
+                    logStreamError(error, OperationType.LIST, path, uid)
+                    throw error
+                },
+        )
+    }
+
+    override fun observeVehicles(userId: String): Flow<List<SavedVehicle>> = flow {
+        val uid = requireUserId(userId)
+        val path = "users/$uid/vehicles"
+        emitAll(
+            vehiclesCol(uid)
+                .orderBy("vehicleNumber", Query.Direction.ASCENDING)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(SavedVehicle::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }
                 .catch { error ->
                     logStreamError(error, OperationType.LIST, path, uid)
@@ -363,6 +400,164 @@ class KhataBillRepository(
         }
     }
 
+    // --- SAVED SHIPPING ADDRESSES & VEHICLES (GADI) ---
+
+    override suspend fun saveShippingAddress(userId: String, shipping: SavedShippingAddress): Result<Unit> {
+        var path = "users/$userId/shipping_addresses"
+        return try {
+            val uid = requireUserId(userId)
+            val cleanName = shipping.name.trim().take(150)
+            val cleanAddress = shipping.address.trim().take(300)
+            val cleanState = shipping.state.trim().take(100)
+            require(cleanName.isNotEmpty() || cleanAddress.isNotEmpty()) {
+                "Shipping name or address is required."
+            }
+
+            if (shipping.id.isBlank()) {
+                val docRef = shippingAddressesCol(uid).document()
+                path = docRef.path
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "name" to cleanName,
+                        "address" to cleanAddress,
+                        "state" to cleanState,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            } else {
+                val docRef = shippingAddressesCol(uid).document(shipping.id)
+                path = docRef.path
+                val existingSnap = docRef.get().await()
+                if (existingSnap.exists()) {
+                    docRef.update(
+                        mapOf(
+                            "name" to cleanName,
+                            "address" to cleanAddress,
+                            "state" to cleanState,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                } else {
+                    docRef.set(
+                        mapOf(
+                            "userId" to uid,
+                            "name" to cleanName,
+                            "address" to cleanAddress,
+                            "state" to cleanState,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun deleteShippingAddress(userId: String, addressId: String): Result<Unit> {
+        val path = "users/$userId/shipping_addresses/$addressId"
+        return try {
+            val uid = requireUserId(userId)
+            require(addressId.isNotBlank())
+            shippingAddressesCol(uid).document(addressId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun saveVehicle(userId: String, vehicle: SavedVehicle): Result<Unit> {
+        var path = "users/$userId/vehicles"
+        return try {
+            val uid = requireUserId(userId)
+            val cleanNo = vehicle.vehicleNumber.trim().uppercase(Locale.US).replace(" ", "").take(40)
+            val cleanNote = vehicle.driverOrNote.trim().take(100)
+            require(cleanNo.isNotEmpty()) { "Vehicle number is required." }
+
+            if (vehicle.id.isBlank()) {
+                val existingQuery = vehiclesCol(uid).whereEqualTo("vehicleNumber", cleanNo).get().await()
+                val existingDoc = existingQuery.documents.firstOrNull()
+                if (existingDoc != null) {
+                    path = existingDoc.reference.path
+                    val resolvedNote = cleanNote.ifBlank { existingDoc.getString("driverOrNote").orEmpty() }
+                    existingDoc.reference.update(
+                        mapOf(
+                            "vehicleNumber" to cleanNo,
+                            "driverOrNote" to resolvedNote,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                } else {
+                    val docRef = vehiclesCol(uid).document()
+                    path = docRef.path
+                    docRef.set(
+                        mapOf(
+                            "userId" to uid,
+                            "vehicleNumber" to cleanNo,
+                            "driverOrNote" to cleanNote,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                }
+            } else {
+                val docRef = vehiclesCol(uid).document(vehicle.id)
+                path = docRef.path
+                val existingSnap = docRef.get().await()
+                if (existingSnap.exists()) {
+                    docRef.update(
+                        mapOf(
+                            "vehicleNumber" to cleanNo,
+                            "driverOrNote" to cleanNote,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                } else {
+                    docRef.set(
+                        mapOf(
+                            "userId" to uid,
+                            "vehicleNumber" to cleanNo,
+                            "driverOrNote" to cleanNote,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun deleteVehicle(userId: String, vehicleId: String): Result<Unit> {
+        val path = "users/$userId/vehicles/$vehicleId"
+        return try {
+            val uid = requireUserId(userId)
+            require(vehicleId.isNotBlank())
+            vehiclesCol(uid).document(vehicleId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     // --- INVENTORY CRUD & MANUAL STOCK ADJUSTMENT ---
 
     override suspend fun saveInventoryItem(userId: String, item: InventoryItem): Result<String> {
@@ -506,11 +701,25 @@ class KhataBillRepository(
         var path = "users/$userId/invoices"
         return try {
             val uid = requireUserId(userId)
-            val calculated = IndianGstCalculator.recalculateInvoice(rawInvoice, enableRoundOff = true)
+            val isEdit = rawInvoice.id.isNotBlank()
+            val preparedInput = if (isEdit) {
+                rawInvoice.copy(
+                    invoiceDate = IndianGstCalculator.formatDisplayDate(rawInvoice.invoiceDate),
+                )
+            } else {
+                val profileSnap = runCatching { userDoc(uid).get().await() }.getOrNull()
+                val sellerState = profileSnap?.getString("state").orEmpty()
+                val sellerGstin = profileSnap?.getString("gstin").orEmpty()
+                IndianGstCalculator.normalizeInvoice(
+                    invoice = rawInvoice,
+                    sellerState = sellerState,
+                    sellerGstin = sellerGstin,
+                )
+            }
+            val calculated = IndianGstCalculator.recalculateInvoice(preparedInput, enableRoundOff = true)
             require(calculated.invoiceNumber.isNotBlank()) { "Invoice number is required." }
             require(calculated.buyerName.isNotBlank()) { "Buyer / Party name is required." }
 
-            val isEdit = calculated.id.isNotBlank()
             val existingInvoice: Invoice? = if (isEdit) {
                 val snap = invoicesCol(uid).document(calculated.id).get().await()
                 if (snap.exists()) parseInvoiceSnapshot(snap) else null
@@ -631,6 +840,22 @@ class KhataBillRepository(
                 docRef.set(buildInvoiceFirestoreMap(uid, finalInv, isCreate = true)).await()
                 importedCount++
             }
+            if (importedCount > 0) {
+                val profileSnap = runCatching { userDoc(uid).get().await() }.getOrNull()
+                val currentNext = profileSnap?.getLong("nextInvoiceNumber") ?: 1001L
+                val nextCounter = BackupRestoreManager.computeNextInvoiceCounter(
+                    profileNextCounter = currentNext,
+                    invoices = invoices,
+                )
+                if (profileSnap?.exists() == true && nextCounter > currentNext) {
+                    userDoc(uid).update(
+                        mapOf(
+                            "nextInvoiceNumber" to nextCounter,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                }
+            }
             Result.success(importedCount)
         } catch (e: CancellationException) {
             throw e
@@ -680,17 +905,24 @@ class KhataBillRepository(
                 restoredInventoryCount++
             }
 
-            // 3. Merge Invoices (deduplicate by invoiceNumber + billType + buyerName)
+            // 3. Merge Invoices (deduplicate by invoiceNumber + billType + buyerName, with full GST & shipping normalization)
+            val sellerStateForRestore = bundle.businessProfile?.state?.takeIf { it.isNotBlank() }
+                ?: existingProfile?.state?.takeIf { it.isNotBlank() }
+                ?: "Rajasthan"
+            val sellerGstinForRestore = bundle.businessProfile?.gstin?.takeIf { it.isNotBlank() }
+                ?: existingProfile?.gstin.orEmpty()
+            val allPartiesForRestore = existingPartyByKey.values.toList()
             val existingBillByKey = existingInvoices.associateBy {
                 "${it.invoiceNumber.trim().lowercase(Locale.US)}|${it.billType}|${it.buyerName.trim().lowercase(Locale.US)}"
             }.toMutableMap()
             var restoredInvoicesCount = 0
             for (rawInv in bundle.invoices) {
-                val inv = if (rawInv.items.isNotEmpty() && rawInv.grandTotal <= 0.0) {
-                    IndianGstCalculator.recalculateInvoice(rawInv, enableRoundOff = true)
-                } else {
-                    rawInv
-                }
+                val inv = IndianGstCalculator.normalizeInvoice(
+                    invoice = rawInv,
+                    sellerState = sellerStateForRestore,
+                    parties = allPartiesForRestore,
+                    sellerGstin = sellerGstinForRestore,
+                )
                 val key = "${inv.invoiceNumber.trim().lowercase(Locale.US)}|${inv.billType}|${inv.buyerName.trim().lowercase(Locale.US)}"
                 val matched = existingBillByKey[key]
                 if (matched != null) {
@@ -704,7 +936,27 @@ class KhataBillRepository(
                 restoredInvoicesCount++
             }
 
-            // 4. Advance auto-increment invoice counter to highest restored/existing invoice number + 1
+            // 4. Merge Saved Shipping Addresses & Vehicles (if present in backup / local offline store)
+            if (bundle.savedShippingAddresses.isNotEmpty()) {
+                val existingShipSnap = runCatching { shippingAddressesCol(uid).get().await() }.getOrNull()
+                val existingShipByKey = existingShipSnap?.documents.orEmpty().associateBy { doc ->
+                    val n = doc.getString("name").orEmpty().trim().lowercase(Locale.US)
+                    val a = doc.getString("address").orEmpty().trim().lowercase(Locale.US)
+                    "$n|$a"
+                }
+                for (ship in bundle.savedShippingAddresses) {
+                    val key = "${ship.name.trim().lowercase(Locale.US)}|${ship.address.trim().lowercase(Locale.US)}"
+                    val matchedId = existingShipByKey[key]?.id.orEmpty()
+                    saveShippingAddress(uid, ship.copy(id = matchedId)).getOrThrow()
+                }
+            }
+            if (bundle.savedVehicles.isNotEmpty()) {
+                for (veh in bundle.savedVehicles) {
+                    saveVehicle(uid, veh.copy(id = "")).getOrThrow()
+                }
+            }
+
+            // 5. Advance auto-increment invoice counter to highest restored/existing invoice number + 1
             val combinedInvoices = existingInvoices + bundle.invoices
             val nextCounter = BackupRestoreManager.computeNextInvoiceCounter(
                 profileNextCounter = maxOf(
@@ -715,11 +967,38 @@ class KhataBillRepository(
                 explicitCounter = bundle.latestInvoiceCounter,
             )
 
-            // 5. Save merged Business Settings with updated invoice counter
-            val baseProfile = bundle.businessProfile ?: existingProfile ?: BusinessProfile(companyName = "My Business")
-            val mergedProfile = baseProfile.copy(
-                companyName = baseProfile.companyName.ifBlank { existingProfile?.companyName ?: "My Business" },
-                state = baseProfile.state.ifBlank { existingProfile?.state ?: "Rajasthan" },
+            // 6. Merge Business Settings (NEVER overwrite saved firm/bank/logo details with blanks or placeholders)
+            val incoming = bundle.businessProfile
+            val existing = existingProfile
+            val mergedCompanyName = listOf(
+                incoming?.companyName?.takeIf { it.isNotBlank() && !it.equals("My Business", ignoreCase = true) },
+                existing?.companyName?.takeIf { it.isNotBlank() && !it.equals("My Business", ignoreCase = true) },
+                incoming?.companyName?.takeIf { it.isNotBlank() },
+                existing?.companyName?.takeIf { it.isNotBlank() },
+            ).firstOrNull().orEmpty().ifBlank { "My Business" }
+
+            val mergedProfile = (existing ?: incoming ?: BusinessProfile()).copy(
+                companyName = mergedCompanyName,
+                address = incoming?.address?.ifBlank { existing?.address.orEmpty() } ?: existing?.address.orEmpty(),
+                city = incoming?.city?.ifBlank { existing?.city.orEmpty() } ?: existing?.city.orEmpty(),
+                state = incoming?.state?.ifBlank { existing?.state.orEmpty() }?.ifBlank { "Rajasthan" }
+                    ?: existing?.state?.ifBlank { "Rajasthan" } ?: "Rajasthan",
+                email = incoming?.email?.ifBlank { existing?.email.orEmpty() } ?: existing?.email.orEmpty(),
+                gstin = incoming?.gstin?.ifBlank { existing?.gstin.orEmpty() } ?: existing?.gstin.orEmpty(),
+                mobile = incoming?.mobile?.ifBlank { existing?.mobile.orEmpty() } ?: existing?.mobile.orEmpty(),
+                bankName = incoming?.bankName?.ifBlank { existing?.bankName.orEmpty() } ?: existing?.bankName.orEmpty(),
+                accountNo = incoming?.accountNo?.ifBlank { existing?.accountNo.orEmpty() } ?: existing?.accountNo.orEmpty(),
+                ifscCode = incoming?.ifscCode?.ifBlank { existing?.ifscCode.orEmpty() } ?: existing?.ifscCode.orEmpty(),
+                panNo = incoming?.panNo?.ifBlank { existing?.panNo.orEmpty() } ?: existing?.panNo.orEmpty(),
+                declaration = incoming?.declaration?.ifBlank { existing?.declaration.orEmpty() }?.ifBlank { BusinessProfile.DEFAULT_DECLARATION }
+                    ?: existing?.declaration?.ifBlank { BusinessProfile.DEFAULT_DECLARATION } ?: BusinessProfile.DEFAULT_DECLARATION,
+                signatoryName = incoming?.signatoryName?.ifBlank { existing?.signatoryName.orEmpty() }?.ifBlank { "Authorised Signatory" }
+                    ?: existing?.signatoryName?.ifBlank { "Authorised Signatory" } ?: "Authorised Signatory",
+                invoicePrefix = incoming?.invoicePrefix?.ifBlank { existing?.invoicePrefix.orEmpty() } ?: existing?.invoicePrefix.orEmpty(),
+                logoBase64 = incoming?.logoBase64?.ifBlank { existing?.logoBase64.orEmpty() } ?: existing?.logoBase64.orEmpty(),
+                signatureBase64 = incoming?.signatureBase64?.ifBlank { existing?.signatureBase64.orEmpty() } ?: existing?.signatureBase64.orEmpty(),
+                invoiceTemplate = incoming?.invoiceTemplate?.ifBlank { existing?.invoiceTemplate.orEmpty() }
+                    ?: existing?.invoiceTemplate.orEmpty(),
                 nextInvoiceNumber = nextCounter,
             )
             saveProfile(uid, mergedProfile).getOrThrow()

@@ -91,4 +91,6 @@
     <string name="shipping_add_button">Add Shipping</string>
     <string name="vehicle_select_button">Select / Add Gadi</string>
     <string name="vehicle_add_button">Add Gadi</string>
+    <string name="cloud_sync_active_badge">Cloud Sync Active • Auto-backed up locally</string>
+    <string name="action_sync_local_to_cloud">Sync Local Data to Cloud</string>
 </resources>

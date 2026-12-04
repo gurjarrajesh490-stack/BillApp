@@ -111,6 +111,7 @@ fun ProfilePartiesScreen(
     onSignOut: () -> Unit,
     onBackupData: () -> Unit = {},
     onRestoreBackup: () -> Unit = {},
+    onSyncLocalToCloud: () -> Unit = {},
     onOpenTemplates: () -> Unit = {},
     onScanSampleBillForProfile: suspend (Uri) -> Result<BusinessProfile> = {
         Result.failure(UnsupportedOperationException("Sample bill scan unavailable"))
@@ -352,6 +353,32 @@ fun ProfilePartiesScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (isCloudSignedIn) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.VerifiedUser,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.tertiary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.cloud_sync_active_badge),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -381,6 +408,21 @@ fun ProfilePartiesScreen(
                                 Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(stringResource(R.string.action_restore_backup), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        if (isCloudSignedIn) {
+                            OutlinedButton(
+                                onClick = onSyncLocalToCloud,
+                                enabled = !busy,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("settings_sync_local_to_cloud_button"),
+                            ) {
+                                Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.action_sync_local_to_cloud))
                             }
                         }
                     }

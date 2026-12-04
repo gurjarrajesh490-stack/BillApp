@@ -76,6 +76,7 @@ import com.example.data.AiBillExtractor
 import com.example.data.BillingDataStore
 import com.example.data.KhataBillRepository
 import com.example.data.LocalBillingStore
+import com.example.data.SyncedBillingDataStore
 import com.example.firebase.onGoogleSignInClicked
 import com.example.firebase.signOut
 import com.example.model.BillType
@@ -141,12 +142,16 @@ fun KhataBillApp(
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
+                val localStore = LocalBillingStore(app)
                 val dataStore: BillingDataStore = if (isCloudSignedIn) {
                     val databaseId = app.getString(R.string.firestore_database_id)
                     val db = FirebaseFirestore.getInstance(databaseId)
-                    KhataBillRepository(db)
+                    SyncedBillingDataStore(
+                        cloud = KhataBillRepository(db),
+                        local = localStore,
+                    )
                 } else {
-                    LocalBillingStore(app)
+                    localStore
                 }
                 KhataBillViewModel(
                     repository = dataStore,
@@ -524,6 +529,7 @@ fun KhataBillApp(
                             },
                             onBackupData = triggerBackupData,
                             onRestoreBackup = triggerRestoreBackup,
+                            onSyncLocalToCloud = { viewModel.syncLocalDataToCloud() },
                             onOpenTemplates = { subScreen = SubScreen.InvoiceTemplates() },
                             onScanSampleBillForProfile = { uri ->
                                 viewModel.extractBusinessProfileFromSampleBill(context, uri)

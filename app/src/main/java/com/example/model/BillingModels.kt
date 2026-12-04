@@ -314,16 +314,22 @@ data class BulkBillDraft(
 @Keep
 @IgnoreExtraProperties
 data class SavedShippingAddress(
-    val id: String = "",
+    @DocumentId val id: String = "",
+    val userId: String = "",
     val name: String = "",
     val address: String = "",
     val state: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
 )
 
 @Keep
 @IgnoreExtraProperties
 data class SavedVehicle(
-    val id: String = "",
+    @DocumentId val id: String = "",
+    val userId: String = "",
     val vehicleNumber: String = "",
     val driverOrNote: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
 )

@@ -5,6 +5,8 @@ import com.example.model.InventoryItem
 import com.example.model.Invoice
 import com.example.model.Party
 import com.example.model.PaymentStatus
+import com.example.model.SavedShippingAddress
+import com.example.model.SavedVehicle
 import com.example.model.StockMovement
 import com.example.util.BillingBackupBundle
 import com.example.util.RestoreSummary
@@ -16,10 +18,17 @@ interface BillingDataStore {
     fun observeInventory(userId: String): Flow<List<InventoryItem>>
     fun observeParties(userId: String): Flow<List<Party>>
     fun observeStockMovements(userId: String): Flow<List<StockMovement>>
+    fun observeShippingAddresses(userId: String): Flow<List<SavedShippingAddress>>
+    fun observeVehicles(userId: String): Flow<List<SavedVehicle>>
 
     suspend fun saveProfile(userId: String, profile: BusinessProfile): Result<Unit>
     suspend fun saveParty(userId: String, party: Party): Result<Unit>
     suspend fun deleteParty(userId: String, partyId: String): Result<Unit>
+
+    suspend fun saveShippingAddress(userId: String, shipping: SavedShippingAddress): Result<Unit>
+    suspend fun deleteShippingAddress(userId: String, addressId: String): Result<Unit>
+    suspend fun saveVehicle(userId: String, vehicle: SavedVehicle): Result<Unit>
+    suspend fun deleteVehicle(userId: String, vehicleId: String): Result<Unit>
 
     suspend fun saveInventoryItem(userId: String, item: InventoryItem): Result<String>
     suspend fun adjustStockManually(

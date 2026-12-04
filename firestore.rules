@@ -163,6 +163,24 @@ service cloud.firestore {
         isValidTs(data.createdAt);
     }
 
+    function isValidShippingAddress(data, userId) {
+      return data.userId == userId &&
+        isOptStr(data, 'name', 150) &&
+        isOptStr(data, 'address', 300) &&
+        isOptStr(data, 'state', 100) &&
+        (('name' in data && data.name.size() >= 1) || ('address' in data && data.address.size() >= 1)) &&
+        isValidTs(data.createdAt) &&
+        isValidTs(data.updatedAt);
+    }
+
+    function isValidVehicle(data, userId) {
+      return data.userId == userId &&
+        data.vehicleNumber is string && data.vehicleNumber.size() >= 1 && data.vehicleNumber.size() <= 40 &&
+        isOptStr(data, 'driverOrNote', 100) &&
+        isValidTs(data.createdAt) &&
+        isValidTs(data.updatedAt);
+    }
+
     // --- COLLECTION RULES ---
 
     match /users/{userId} {
@@ -304,6 +322,46 @@ service cloud.firestore {
 
         allow update: if false;
         allow delete: if isOwner(userId) && isValidId(movementId);
+      }
+
+      match /shipping_addresses/{addressId} {
+        allow get: if isOwner(userId) && isValidId(addressId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(addressId) &&
+          incoming().keys().hasAll(['userId', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'name', 'address', 'state', 'createdAt', 'updatedAt']) &&
+          isValidShippingAddress(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(addressId) &&
+          isValidShippingAddress(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'address', 'state', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(addressId);
+      }
+
+      match /vehicles/{vehicleId} {
+        allow get: if isOwner(userId) && isValidId(vehicleId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(vehicleId) &&
+          incoming().keys().hasAll(['userId', 'vehicleNumber', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'vehicleNumber', 'driverOrNote', 'createdAt', 'updatedAt']) &&
+          isValidVehicle(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(vehicleId) &&
+          isValidVehicle(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['vehicleNumber', 'driverOrNote', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(vehicleId);
       }
     }
   }

@@ -329,3 +329,59 @@ test("Party and StockMovement: owner create/list succeed; stock movements are im
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("parties").get());
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("stock_movements").get());
 });
+
+test("ShippingAddresses and Vehicles: owner CRUD succeeds; cross-user and unauthenticated blocked", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const created = nowPast(10000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("shipping_addresses").doc("ship_1").set({
+      userId: ALICE_UID,
+      name: "Technocraft Ventures Limited",
+      address: "Kotputli Site",
+      state: "Rajasthan",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("shipping_addresses").doc("ship_1").update({
+      address: "NH-48, Kotputli Site",
+      updatedAt: nowPast(1000),
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("vehicles").doc("veh_1").set({
+      userId: ALICE_UID,
+      vehicleNumber: "RJ32GD0192",
+      driverOrNote: "12 Wheeler Dumper",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("vehicles").doc("veh_1").update({
+      driverOrNote: "Ramesh Driver",
+      updatedAt: nowPast(1000),
+    })
+  );
+
+  // Owner list & delete succeed
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("shipping_addresses").get());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("vehicles").get());
+
+  // Cross-user and unauthenticated blocked
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("shipping_addresses").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("vehicles").doc("veh_1").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("vehicles").doc("veh_1").delete());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("vehicles").get());
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("shipping_addresses").doc("ship_1").delete());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("vehicles").doc("veh_1").delete());
+});
+
