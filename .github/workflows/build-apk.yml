@@ -1,9 +1,12 @@
-name: Build KhataBill APK
+name: Build KhataBill APK & AAB
 
 on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-apk:
@@ -51,17 +54,61 @@ jobs:
             yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           fi
 
-      - name: Build KhataBill Debug APK
-        run: gradle :app:assembleDebug --no-daemon --no-build-cache
+      - name: Build KhataBill APK and AAB
+        run: gradle :app:assembleDebug :app:bundleDebug --no-daemon --no-build-cache
 
-      - name: Rename APK for easy download
+      - name: Build Signed Release AAB & APK (when release keystore secrets are set)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            gradle :app:bundleRelease :app:assembleRelease --no-daemon --no-build-cache
+          fi
+
+      - name: Prepare APK and AAB outputs
         run: |
           mkdir -p apk-output
           cp app/build/outputs/apk/debug/app-debug.apk apk-output/KhataBill.apk
+          cp app/build/outputs/bundle/debug/app-debug.aab apk-output/KhataBill.aab
+          if [ -f app/build/outputs/bundle/release/app-release.aab ]; then
+            cp app/build/outputs/bundle/release/app-release.aab apk-output/KhataBill-release.aab
+          fi
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk apk-output/KhataBill-release.apk
+          fi
+          ls -lh apk-output/
 
-      - name: Upload KhataBill APK
+      - name: Publish direct APK & AAB to GitHub Release (no ZIP needed)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          FILES=(apk-output/KhataBill.apk apk-output/KhataBill.aab)
+          [ -f apk-output/KhataBill-release.aab ] && FILES+=(apk-output/KhataBill-release.aab)
+          [ -f apk-output/KhataBill-release.apk ] && FILES+=(apk-output/KhataBill-release.apk)
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest "${FILES[@]}" --clobber
+          else
+            gh release create latest "${FILES[@]}" \
+              --title "KhataBill Latest APK & AAB" \
+              --notes "Direct downloads (no ZIP extraction required): KhataBill.apk & KhataBill.aab"
+          fi
+
+      - name: Upload KhataBill APK (Store mode ZIP)
         uses: actions/upload-artifact@v4
         with:
           name: KhataBill-APK
           path: apk-output/KhataBill.apk
+          compression-level: 0
+          retention-days: 30
+
+      - name: Upload KhataBill AAB (Store mode ZIP)
+        uses: actions/upload-artifact@v4
+        with:
+          name: KhataBill-AAB
+          path: apk-output/KhataBill.aab
+          compression-level: 0
           retention-days: 30
