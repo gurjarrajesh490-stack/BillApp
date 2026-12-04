@@ -20,10 +20,17 @@ import com.example.util.IndianGstCalculator
 import com.example.util.OfflineInvoiceTextParser
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
@@ -31,6 +38,8 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -39,6 +48,24 @@ import java.util.Locale
 import java.util.UUID
 
 private const val TAG = "AiBillExtractor"
+private const val PRIMARY_MODEL_NAME = "gemini-4-hydrogen"
+private const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
+private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FALLBACK_TIMEOUT_MS = 35_000L
+
+private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+    "unavailable",
+    "overloaded",
+    "high demand",
+    "resource exhausted",
+    "resource_exhausted",
+    "quota",
+    "rate limit",
+    "too many requests",
+    "deadline exceeded",
+)
 
 /**
  * Extracts Indian GST Tax Invoices from any uploaded format:
@@ -134,24 +161,115 @@ class AiBillExtractor {
         ),
     )
 
-    private val model by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = batchResponseSchema
-            },
+    private fun createStructuredModel(
+        modelName: String,
+        schema: Schema,
+        level: ThinkingLevel,
+        maxTokens: Int,
+    ): GenerativeModel = Firebase.ai.generativeModel(
+        modelName = modelName,
+        generationConfig = generationConfig {
+            responseMimeType = "application/json"
+            responseSchema = schema
+            maxOutputTokens = maxTokens
+            thinkingConfig = thinkingConfig {
+                thinkingLevel = level
+            }
+        },
+    )
+
+    private val primaryBatchModel by lazy {
+        createStructuredModel(
+            modelName = PRIMARY_MODEL_NAME,
+            schema = batchResponseSchema,
+            level = ThinkingLevel.LOW,
+            maxTokens = 8192,
         )
     }
 
-    private val sellerProfileModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = sellerProfileSchema
-            },
+    private val fallbackBatchModel by lazy {
+        createStructuredModel(
+            modelName = FALLBACK_MODEL_NAME,
+            schema = batchResponseSchema,
+            level = ThinkingLevel.MINIMAL,
+            maxTokens = 8192,
         )
+    }
+
+    private val primarySellerProfileModel by lazy {
+        createStructuredModel(
+            modelName = PRIMARY_MODEL_NAME,
+            schema = sellerProfileSchema,
+            level = ThinkingLevel.LOW,
+            maxTokens = 4096,
+        )
+    }
+
+    private val fallbackSellerProfileModel by lazy {
+        createStructuredModel(
+            modelName = FALLBACK_MODEL_NAME,
+            schema = sellerProfileSchema,
+            level = ThinkingLevel.MINIMAL,
+            maxTokens = 4096,
+        )
+    }
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) {
+            return true
+        }
+        if (e is ServerException) {
+            val message = e.message.orEmpty().lowercase(Locale.US)
+            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+        }
+        return false
+    }
+
+    private suspend fun collectStreamedJson(model: GenerativeModel, input: Content): String {
+        val buffer = StringBuilder()
+        model.generateContentStream(input).collect { chunk ->
+            val delta = chunk.text
+            if (!delta.isNullOrEmpty()) {
+                buffer.append(delta)
+            }
+        }
+        return buffer.toString()
+    }
+
+    private suspend fun collectStreamedJson(model: GenerativeModel, prompt: String): String {
+        val buffer = StringBuilder()
+        model.generateContentStream(prompt).collect { chunk ->
+            val delta = chunk.text
+            if (!delta.isNullOrEmpty()) {
+                buffer.append(delta)
+            }
+        }
+        return buffer.toString()
+    }
+
+    private suspend fun runWithFallback(
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
+        block: suspend (GenerativeModel) -> String,
+    ): String {
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back to $FALLBACK_MODEL_NAME", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) {
+                throw e
+            }
+            Log.w(TAG, "Primary model hit transient error; falling back to $FALLBACK_MODEL_NAME", e)
+        }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
     }
 
     private fun isFirebaseInitialized(): Boolean =
@@ -172,15 +290,14 @@ class AiBillExtractor {
             if (isFirebaseInitialized()) {
                 val aiAttempt = runCatching {
                     val prompt = buildExtractionPrompt(sellerState, defaultBillType, sellerGstin)
-                    val response = withTimeout(60_000L) {
-                        model.generateContent(
-                            content {
-                                image(bitmap)
-                                text(prompt)
-                            },
-                        )
+                    val input = content {
+                        image(bitmap)
+                        text(prompt)
                     }
-                    val jsonText = response.text ?: throw IllegalStateException("AI returned empty response for $fileName")
+                    val jsonText = runWithFallback(primaryBatchModel, fallbackBatchModel) { activeModel ->
+                        collectStreamedJson(activeModel, input)
+                    }
+                    if (jsonText.isBlank()) throw IllegalStateException("AI returned empty response for $fileName")
                     parseAiBatchJson(jsonText, fileName, "IMAGE_AI", sellerState, defaultBillType, sellerGstin)
                 }
                 val aiDrafts = aiAttempt.getOrNull()
@@ -239,15 +356,14 @@ class AiBillExtractor {
                 val aiAttempt = try {
                     runCatching {
                         val prompt = buildExtractionPrompt(sellerState, defaultBillType, sellerGstin)
-                        val response = withTimeout(60_000L) {
-                            model.generateContent(
-                                content {
-                                    bitmaps.forEach { pageBmp -> image(pageBmp) }
-                                    text(prompt)
-                                },
-                            )
+                        val input = content {
+                            bitmaps.forEach { pageBmp -> image(pageBmp) }
+                            text(prompt)
                         }
-                        val jsonText = response.text ?: throw IllegalStateException("AI returned empty response for $fileName")
+                        val jsonText = runWithFallback(primaryBatchModel, fallbackBatchModel) { activeModel ->
+                            collectStreamedJson(activeModel, input)
+                        }
+                        if (jsonText.isBlank()) throw IllegalStateException("AI returned empty response for $fileName")
                         parseAiBatchJson(jsonText, fileName, "PDF_AI", sellerState, defaultBillType, sellerGstin)
                     }
                 } finally {
@@ -334,10 +450,10 @@ class AiBillExtractor {
                 val aiAttempt = runCatching {
                     val prompt = buildExtractionPrompt(sellerState, defaultBillType, sellerGstin) +
                         "\n\nRAW BILL DATA:\n${trimmed.take(24_000)}"
-                    val response = withTimeout(60_000L) {
-                        model.generateContent(prompt)
+                    val jsonText = runWithFallback(primaryBatchModel, fallbackBatchModel) { activeModel ->
+                        collectStreamedJson(activeModel, prompt)
                     }
-                    val jsonText = response.text ?: throw IllegalStateException("AI returned empty response.")
+                    if (jsonText.isBlank()) throw IllegalStateException("AI returned empty response.")
                     parseAiBatchJson(jsonText, fileName, "TEXT_AI", sellerState, defaultBillType, sellerGstin)
                 }
                 val aiDrafts = aiAttempt.getOrNull()
@@ -398,15 +514,14 @@ class AiBillExtractor {
                         - Extract Seller's bankName (bank + branch), accountNo, ifscCode, panNo from the Bank Details section at the bottom.
                         - Return empty strings for any field not clearly printed.
                     """.trimIndent()
-                    val response = withTimeout(45_000L) {
-                        sellerProfileModel.generateContent(
-                            content {
-                                image(bitmap)
-                                text(prompt)
-                            },
-                        )
+                    val input = content {
+                        image(bitmap)
+                        text(prompt)
                     }
-                    val jsonText = response.text ?: throw IllegalStateException("AI returned empty response")
+                    val jsonText = runWithFallback(primarySellerProfileModel, fallbackSellerProfileModel) { activeModel ->
+                        collectStreamedJson(activeModel, input)
+                    }
+                    if (jsonText.isBlank()) throw IllegalStateException("AI returned empty response")
                     parseSellerProfileJson(jsonText)
                 }
                 val extracted = aiAttempt.getOrNull()
