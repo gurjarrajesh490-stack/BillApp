@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.TrendingUp
@@ -127,6 +128,7 @@ fun DashboardScreen(
     isCloudSignedIn: Boolean = false,
     isSigningIn: Boolean = false,
     onSignInWithGoogle: () -> Unit = {},
+    onReferApp: () -> Unit = {},
 ) {
     val profile = (profileState as? UiState.Success)?.data
     val invoices = (invoicesState as? UiState.Success)?.data ?: emptyList()
@@ -235,6 +237,18 @@ fun DashboardScreen(
                                     )
                                 }
                             }
+                        }
+                        IconButton(
+                            onClick = onReferApp,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("dashboard_refer_app_action"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Share,
+                                contentDescription = stringResource(R.string.action_refer_app),
+                                tint = MaterialTheme.colorScheme.secondary,
+                            )
                         }
                         IconButton(
                             onClick = onOpenProfile,

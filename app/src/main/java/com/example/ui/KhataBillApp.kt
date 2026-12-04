@@ -85,6 +85,7 @@ import com.example.model.Invoice
 import com.example.model.Party
 import com.example.model.PaymentStatus
 import com.example.model.UiState
+import com.example.ui.components.AppReferDialog
 import com.example.ui.screens.BillsScreen
 import com.example.ui.screens.BulkUploadScreen
 import com.example.ui.screens.CustomersScreen
@@ -186,6 +187,7 @@ fun KhataBillApp(
     var currentTab by remember { mutableStateOf(MainTab.DASHBOARD) }
     var subScreen by remember { mutableStateOf<SubScreen>(SubScreen.None) }
     var showBackupOptionsDialog by remember { mutableStateOf(false) }
+    var showReferDialog by remember { mutableStateOf(false) }
     var isSigningInWithGoogle by remember { mutableStateOf(false) }
 
     val triggerGoogleSignIn: () -> Unit = {
@@ -458,6 +460,7 @@ fun KhataBillApp(
                             isCloudSignedIn = isCloudSignedIn,
                             isSigningIn = isSigningInWithGoogle,
                             onSignInWithGoogle = triggerGoogleSignIn,
+                            onReferApp = { showReferDialog = true },
                         )
 
                         MainTab.BILLS -> BillsScreen(
@@ -530,6 +533,7 @@ fun KhataBillApp(
                             onBackupData = triggerBackupData,
                             onRestoreBackup = triggerRestoreBackup,
                             onSyncLocalToCloud = { viewModel.syncLocalDataToCloud() },
+                            onReferApp = { showReferDialog = true },
                             onOpenTemplates = { subScreen = SubScreen.InvoiceTemplates() },
                             onScanSampleBillForProfile = { uri ->
                                 viewModel.extractBusinessProfileFromSampleBill(context, uri)
@@ -595,6 +599,15 @@ fun KhataBillApp(
                     Text("Close")
                 }
             },
+        )
+    }
+
+    if (showReferDialog) {
+        AppReferDialog(
+            companyName = activeProfile.companyName,
+            userId = currentUserId,
+            onDismiss = { showReferDialog = false },
+            onShowMessage = viewModel::showMessage,
         )
     }
 }

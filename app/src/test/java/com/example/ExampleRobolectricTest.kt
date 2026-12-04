@@ -211,5 +211,17 @@ class ExampleRobolectricTest {
         assertEquals(1, restored.savedShippingAddresses.size)
         assertEquals(1, restored.savedVehicles.size)
         assertEquals(1535L, restored.latestInvoiceCounter)
+
+        val referCode = com.example.util.AppReferHelper.buildReferralCode(
+            companyName = "SHREE BALAJI TRANSPORT COMPANY",
+            userId = "uid1234",
+        )
+        assertTrue(referCode.startsWith("KHATA-"))
+        val inviteMsg = com.example.util.AppReferHelper.buildInviteMessage(
+            companyName = "SHREE BALAJI TRANSPORT COMPANY",
+            referralCode = referCode,
+        )
+        assertTrue(inviteMsg.contains(referCode))
+        assertTrue(inviteMsg.contains("KhataBill"))
     }
 }
