@@ -4,11 +4,12 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import androidx.core.content.FileProvider
-import java.io.File
 import java.util.Locale
 
 object AppReferHelper {
+
+    fun buildPlayStoreUrl(packageName: String): String =
+        "https://play.google.com/store/apps/details?id=$packageName"
 
     /**
      * Generates a clean, stable referral code from the user's firm name or account ID
@@ -31,10 +32,15 @@ object AppReferHelper {
         }
     }
 
-    fun buildInviteMessage(companyName: String, referralCode: String): String {
+    fun buildInviteMessage(
+        companyName: String,
+        referralCode: String,
+        packageName: String = "com.aistudio.khatabill.prokxb",
+    ): String {
         val senderLine = companyName.trim().takeIf { it.isNotBlank() }?.let {
             "Recommended by: $it\n"
         }.orEmpty()
+        val storeLink = buildPlayStoreUrl(packageName)
         return buildString {
             appendLine("Try KhataBill — Easy Indian GST Billing & Party Ledger App!")
             appendLine()
@@ -44,7 +50,8 @@ object AppReferHelper {
             appendLine("- Cloud sync across phones with Google Sign-In")
             appendLine()
             if (senderLine.isNotEmpty()) append(senderLine)
-            append("Referral Code: $referralCode")
+            appendLine("Referral Code: $referralCode")
+            append("Download: $storeLink")
         }
     }
 
@@ -57,49 +64,13 @@ object AppReferHelper {
 
     fun shareInviteMessage(context: Context, companyName: String, referralCode: String): Result<Unit> =
         runCatching {
-            val message = buildInviteMessage(companyName, referralCode)
+            val message = buildInviteMessage(companyName, referralCode, context.packageName)
             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_SUBJECT, "KhataBill — GST Billing App")
                 putExtra(Intent.EXTRA_TEXT, message)
             }
             val chooser = Intent.createChooser(sendIntent, "Refer KhataBill via WhatsApp / Apps").apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(chooser)
-        }
-
-    /**
-     * Copies the installed KhataBill APK into the FileProvider exports cache directory
-     * and launches Android's share sheet so the user can send the app directly via WhatsApp / Nearby Share.
-     */
-    fun shareInstalledApk(context: Context, companyName: String, referralCode: String): Result<Unit> =
-        runCatching {
-            val sourcePath = context.applicationInfo.sourceDir
-            val sourceApk = File(sourcePath)
-            require(sourceApk.exists() && sourceApk.canRead()) {
-                "Installed app package is not accessible on this device."
-            }
-            val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
-            val targetApk = File(exportDir, "KhataBill_App.apk")
-            sourceApk.inputStream().use { input ->
-                targetApk.outputStream().use { output ->
-                    input.copyTo(output)
-                }
-            }
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                targetApk,
-            )
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/vnd.android.package-archive"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "KhataBill GST Billing App")
-                putExtra(Intent.EXTRA_TEXT, buildInviteMessage(companyName, referralCode))
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            val chooser = Intent.createChooser(shareIntent, "Share KhataBill App APK").apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(chooser)

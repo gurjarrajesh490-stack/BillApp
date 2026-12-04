@@ -27,11 +27,18 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Prepare debug keystore
+      - name: Prepare debug keystore (consistent key for in-place updates)
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ -f debug.keystore.base64 ]; then
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 -d > debug.keystore
+            echo "Using consistent keystore from DEBUG_KEYSTORE_BASE64 secret."
+          elif [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
+            echo "Using consistent keystore from debug.keystore.base64."
           else
+            echo "::warning::debug.keystore.base64 not found! Generating temporary keystore — in-place APK updates will fail until debug.keystore.base64 or DEBUG_KEYSTORE_BASE64 secret is set."
             keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
@@ -39,12 +46,17 @@ jobs:
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ ! -f app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON" ]; then
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
             if printf '%s' "$GOOGLE_SERVICES_JSON" | grep -q 'project_info'; then
               printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
             else
               printf '%s' "$GOOGLE_SERVICES_JSON" | base64 -d > app/google-services.json
             fi
+            echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON secret."
+          elif [ -f app/google-services.json ]; then
+            echo "Using app/google-services.json from repository."
+          else
+            echo "::warning::app/google-services.json is missing! Google Sign-In & Cloud Sync will be disabled in this APK. Add GOOGLE_SERVICES_JSON in GitHub Actions Secrets."
           fi
 
       - name: Accept Android SDK licenses
@@ -57,7 +69,7 @@ jobs:
       - name: Build KhataBill APK and AAB
         run: gradle :app:assembleDebug :app:bundleDebug --no-daemon --no-build-cache
 
-      - name: Build Signed Release AAB & APK (when release keystore secrets are set)
+      - name: Build Play Store Signed Release AAB & APK (when release keystore secrets are set)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -72,9 +84,9 @@ jobs:
         run: |
           mkdir -p apk-output
           cp app/build/outputs/apk/debug/app-debug.apk apk-output/KhataBill.apk
-          cp app/build/outputs/bundle/debug/app-debug.aab apk-output/KhataBill.aab
+          cp app/build/outputs/bundle/debug/app-debug.aab apk-output/KhataBill-debug.aab
           if [ -f app/build/outputs/bundle/release/app-release.aab ]; then
-            cp app/build/outputs/bundle/release/app-release.aab apk-output/KhataBill-release.aab
+            cp app/build/outputs/bundle/release/app-release.aab apk-output/KhataBill-PLAY-STORE-RELEASE.aab
           fi
           if [ -f app/build/outputs/apk/release/app-release.apk ]; then
             cp app/build/outputs/apk/release/app-release.apk apk-output/KhataBill-release.apk
@@ -86,15 +98,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          FILES=(apk-output/KhataBill.apk apk-output/KhataBill.aab)
-          [ -f apk-output/KhataBill-release.aab ] && FILES+=(apk-output/KhataBill-release.aab)
+          FILES=(apk-output/KhataBill.apk apk-output/KhataBill-debug.aab)
+          [ -f apk-output/KhataBill-PLAY-STORE-RELEASE.aab ] && FILES+=(apk-output/KhataBill-PLAY-STORE-RELEASE.aab)
           [ -f apk-output/KhataBill-release.apk ] && FILES+=(apk-output/KhataBill-release.apk)
           if gh release view latest >/dev/null 2>&1; then
             gh release upload latest "${FILES[@]}" --clobber
           else
             gh release create latest "${FILES[@]}" \
               --title "KhataBill Latest APK & AAB" \
-              --notes "Direct downloads (no ZIP extraction required): KhataBill.apk & KhataBill.aab"
+              --notes "Direct downloads (no ZIP extraction required): KhataBill.apk & AAB files"
           fi
 
       - name: Upload KhataBill APK (Store mode ZIP)
@@ -109,6 +121,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: KhataBill-AAB
-          path: apk-output/KhataBill.aab
+          path: |
+            apk-output/KhataBill-debug.aab
+            apk-output/KhataBill-PLAY-STORE-RELEASE.aab
+          if-no-files-found: ignore
           compression-level: 0
           retention-days: 30

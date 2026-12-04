@@ -95,10 +95,10 @@
     <string name="action_sync_local_to_cloud">Sync Local Data to Cloud</string>
     <string name="action_refer_app">Refer App</string>
     <string name="refer_app_title">Refer &amp; Share KhataBill</string>
-    <string name="refer_app_subtitle">Share KhataBill with fellow transporters, crushers &amp; traders via WhatsApp or send the APK directly.</string>
+    <string name="refer_app_subtitle">Share KhataBill with fellow transporters, crushers &amp; traders via WhatsApp or copy your referral invite link.</string>
     <string name="refer_code_label">Your Referral Code</string>
     <string name="refer_copy_code">Copy Code</string>
     <string name="refer_share_invite">Share Invite on WhatsApp / Apps</string>
-    <string name="refer_share_apk">Send App APK File</string>
+    <string name="refer_copy_invite">Copy Full Invite &amp; Link</string>
     <string name="refer_card_button">Refer &amp; Share App</string>
 </resources>

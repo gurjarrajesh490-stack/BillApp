@@ -16,7 +16,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -171,21 +170,27 @@ fun AppReferDialog(
 
                 FilledTonalButton(
                     onClick = {
-                        AppReferHelper.shareInstalledApk(context, companyName, referralCode)
-                            .onFailure { err ->
-                                onShowMessage(err.localizedMessage ?: "Could not share APK file. Try sharing the invite text.")
-                            }
+                        val fullInvite = AppReferHelper.buildInviteMessage(
+                            companyName = companyName,
+                            referralCode = referralCode,
+                            packageName = context.packageName,
+                        )
+                        val copied = AppReferHelper.copyReferralToClipboard(context, fullInvite)
+                        onShowMessage(
+                            if (copied) "Referral invite & Play Store link copied!"
+                            else "Could not copy invite message.",
+                        )
                         onDismiss()
                     },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
-                        .testTag("refer_share_apk_button"),
+                        .testTag("refer_copy_invite_button"),
                 ) {
-                    Icon(Icons.Filled.InstallMobile, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.refer_share_apk))
+                    Text(stringResource(R.string.refer_copy_invite))
                 }
             }
         },

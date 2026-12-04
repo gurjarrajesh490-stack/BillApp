@@ -14,6 +14,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
@@ -41,8 +42,13 @@ private fun resolveDefaultWebClientId(context: Context): String? =
         if (resId != 0) context.getString(resId) else null
     }.getOrNull()?.takeIf { it.isNotBlank() }
 
-private fun getFirebaseAuthOrNull(): FirebaseAuth? =
-    runCatching { Firebase.auth }.getOrNull()
+private fun getFirebaseAuthOrNull(context: Context? = null): FirebaseAuth? =
+    runCatching {
+        if (context != null && FirebaseApp.getApps(context).isEmpty()) {
+            FirebaseApp.initializeApp(context)
+        }
+        Firebase.auth
+    }.getOrNull()
 
 fun attemptAutoSignIn(
     context: Context,
@@ -51,7 +57,7 @@ fun attemptAutoSignIn(
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope,
 ) {
-    val auth = getFirebaseAuthOrNull() ?: run {
+    val auth = getFirebaseAuthOrNull(context) ?: run {
         onUnauthenticated()
         return
     }
@@ -104,12 +110,16 @@ fun onGoogleSignInClicked(
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {},
 ) {
-    val auth = getFirebaseAuthOrNull() ?: run {
-        onAuthError("Cloud sync is not configured in this build. You can use all billing features offline.")
+    val auth = getFirebaseAuthOrNull(context) ?: run {
+        onAuthError(
+            "google-services.json is missing in this APK build. Add GOOGLE_SERVICES_JSON secret in GitHub Actions or export APK from AI Studio.",
+        )
         return
     }
     val clientId = resolveDefaultWebClientId(context) ?: run {
-        onAuthError("Google Sign-In is not configured in this build. You can use all billing features offline.")
+        onAuthError(
+            "Google Sign-In Web Client ID missing in google-services.json. Clear the SHA-1 conflict in Firebase Console and update google-services.json.",
+        )
         return
     }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
