@@ -460,6 +460,7 @@ object BackupRestoreManager {
         put("ifscCode", p.ifscCode)
         put("panNo", p.panNo)
         put("declaration", p.declaration)
+        put("jurisdiction", p.jurisdiction)
         put("signatoryName", p.signatoryName)
         put("invoicePrefix", p.invoicePrefix)
         put("nextInvoiceNumber", p.nextInvoiceNumber)
@@ -482,6 +483,7 @@ object BackupRestoreManager {
         panNo = obj.optString("panNo", "").trim(),
         declaration = obj.optString("declaration", BusinessProfile.DEFAULT_DECLARATION)
             .ifBlank { BusinessProfile.DEFAULT_DECLARATION },
+        jurisdiction = obj.optString("jurisdiction", "").trim(),
         signatoryName = obj.optString("signatoryName", "Authorised Signatory")
             .ifBlank { "Authorised Signatory" },
         invoicePrefix = obj.optString("invoicePrefix", "").trim(),

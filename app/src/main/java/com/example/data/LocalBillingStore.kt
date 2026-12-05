@@ -165,6 +165,7 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                     ifscCode = profile.ifscCode.trim().uppercase(Locale.US).take(20),
                     panNo = profile.panNo.trim().uppercase(Locale.US).take(20),
                     declaration = profile.declaration.trim().ifBlank { BusinessProfile.DEFAULT_DECLARATION }.take(500),
+                    jurisdiction = profile.jurisdiction.trim().take(120),
                     signatoryName = profile.signatoryName.trim().ifBlank { "Authorised Signatory" }.take(100),
                     invoicePrefix = profile.invoicePrefix.trim().take(20),
                     nextInvoiceNumber = profile.nextInvoiceNumber.coerceIn(1L, 99999999L),
@@ -619,6 +620,7 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                     panNo = incoming?.panNo?.ifBlank { existing?.panNo.orEmpty() } ?: existing?.panNo.orEmpty(),
                     declaration = incoming?.declaration?.ifBlank { existing?.declaration.orEmpty() }?.ifBlank { BusinessProfile.DEFAULT_DECLARATION }
                         ?: existing?.declaration?.ifBlank { BusinessProfile.DEFAULT_DECLARATION } ?: BusinessProfile.DEFAULT_DECLARATION,
+                    jurisdiction = incoming?.jurisdiction?.ifBlank { existing?.jurisdiction.orEmpty() } ?: existing?.jurisdiction.orEmpty(),
                     signatoryName = incoming?.signatoryName?.ifBlank { existing?.signatoryName.orEmpty() }?.ifBlank { "Authorised Signatory" }
                         ?: existing?.signatoryName?.ifBlank { "Authorised Signatory" } ?: "Authorised Signatory",
                     invoicePrefix = incoming?.invoicePrefix?.ifBlank { existing?.invoicePrefix.orEmpty() } ?: existing?.invoicePrefix.orEmpty(),

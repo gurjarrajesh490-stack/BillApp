@@ -281,6 +281,7 @@ class KhataBillRepository(
                     "ifscCode" to profile.ifscCode.trim().uppercase(Locale.US).take(20),
                     "panNo" to profile.panNo.trim().uppercase(Locale.US).take(20),
                     "declaration" to profile.declaration.trim().ifBlank { BusinessProfile.DEFAULT_DECLARATION }.take(500),
+                    "jurisdiction" to profile.jurisdiction.trim().take(120),
                     "signatoryName" to profile.signatoryName.trim().ifBlank { "Authorised Signatory" }.take(100),
                     "invoicePrefix" to profile.invoicePrefix.trim().take(20),
                     "nextInvoiceNumber" to nextNo,
@@ -305,6 +306,7 @@ class KhataBillRepository(
                     "ifscCode" to profile.ifscCode.trim().uppercase(Locale.US).take(20),
                     "panNo" to profile.panNo.trim().uppercase(Locale.US).take(20),
                     "declaration" to profile.declaration.trim().ifBlank { BusinessProfile.DEFAULT_DECLARATION }.take(500),
+                    "jurisdiction" to profile.jurisdiction.trim().take(120),
                     "signatoryName" to profile.signatoryName.trim().ifBlank { "Authorised Signatory" }.take(100),
                     "invoicePrefix" to profile.invoicePrefix.trim().take(20),
                     "nextInvoiceNumber" to nextNo,
@@ -1014,6 +1016,7 @@ class KhataBillRepository(
                 panNo = incoming?.panNo?.ifBlank { existing?.panNo.orEmpty() } ?: existing?.panNo.orEmpty(),
                 declaration = incoming?.declaration?.ifBlank { existing?.declaration.orEmpty() }?.ifBlank { BusinessProfile.DEFAULT_DECLARATION }
                     ?: existing?.declaration?.ifBlank { BusinessProfile.DEFAULT_DECLARATION } ?: BusinessProfile.DEFAULT_DECLARATION,
+                jurisdiction = incoming?.jurisdiction?.ifBlank { existing?.jurisdiction.orEmpty() } ?: existing?.jurisdiction.orEmpty(),
                 signatoryName = incoming?.signatoryName?.ifBlank { existing?.signatoryName.orEmpty() }?.ifBlank { "Authorised Signatory" }
                     ?: existing?.signatoryName?.ifBlank { "Authorised Signatory" } ?: "Authorised Signatory",
                 invoicePrefix = incoming?.invoicePrefix?.ifBlank { existing?.invoicePrefix.orEmpty() } ?: existing?.invoicePrefix.orEmpty(),

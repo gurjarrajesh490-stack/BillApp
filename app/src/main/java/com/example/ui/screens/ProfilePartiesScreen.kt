@@ -141,6 +141,7 @@ fun ProfilePartiesScreen(
     var ifscCode by remember { mutableStateOf("") }
     var panNo by remember { mutableStateOf("") }
     var declaration by remember { mutableStateOf(BusinessProfile.DEFAULT_DECLARATION) }
+    var jurisdiction by remember { mutableStateOf("") }
     var signatoryName by remember { mutableStateOf("Authorised Signatory") }
     var invoicePrefix by remember { mutableStateOf("") }
     var nextInvoiceText by remember { mutableStateOf("1001") }
@@ -150,7 +151,7 @@ fun ProfilePartiesScreen(
 
     LaunchedEffect(currentProfile) {
         val syncKey = currentProfile?.let {
-            "${it.updatedAt?.seconds ?: 0}:${it.nextInvoiceNumber}:${it.companyName}"
+            "${it.updatedAt?.seconds ?: 0}:${it.nextInvoiceNumber}:${it.companyName}:${it.city}:${it.jurisdiction}"
         } ?: ""
         if (currentProfile != null && syncKey != lastSyncedKey) {
             companyName = currentProfile.companyName
@@ -165,6 +166,7 @@ fun ProfilePartiesScreen(
             ifscCode = currentProfile.ifscCode
             panNo = currentProfile.panNo
             declaration = currentProfile.declaration.ifBlank { BusinessProfile.DEFAULT_DECLARATION }
+            jurisdiction = currentProfile.jurisdiction
             signatoryName = currentProfile.signatoryName.ifBlank { "Authorised Signatory" }
             invoicePrefix = currentProfile.invoicePrefix
             nextInvoiceText = currentProfile.nextInvoiceNumber.toString()
@@ -218,6 +220,7 @@ fun ProfilePartiesScreen(
                         if (extracted.accountNo.isNotBlank()) accountNo = extracted.accountNo
                         if (extracted.ifscCode.isNotBlank()) ifscCode = extracted.ifscCode
                         if (extracted.panNo.isNotBlank()) panNo = extracted.panNo
+                        if (extracted.jurisdiction.isNotBlank()) jurisdiction = extracted.jurisdiction
                         sampleBillStatusMessage = "✨ Business & Bank details auto-filled from your sample bill! Review below and tap Save Business Profile."
                     }.onFailure { err ->
                         sampleBillStatusMessage = err.localizedMessage ?: "Could not read Seller details from this photo."
@@ -828,6 +831,28 @@ fun ProfilePartiesScreen(
                             OutlinedTextField(nextInvoiceText, { nextInvoiceText = it.filter { ch -> ch.isDigit() } }, label = { Text("Next Invoice #") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
                         }
                         OutlinedTextField(signatoryName, { signatoryName = it }, label = { Text("Signatory Label") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(
+                            value = jurisdiction,
+                            onValueChange = { jurisdiction = it },
+                            label = { Text("Jurisdiction City (Bill Footer)") },
+                            placeholder = { Text("e.g., Kotputli, Jaipur, Delhi (blank = auto from City)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("profile_jurisdiction_input"),
+                        )
+                        Text(
+                            text = "Bill Footer Preview: ${
+                                com.example.util.IndianGstCalculator.formatJurisdictionFooter(
+                                    BusinessProfile(
+                                        city = city,
+                                        state = state,
+                                        gstin = gstin,
+                                        jurisdiction = jurisdiction,
+                                    ),
+                                )
+                            }",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         OutlinedTextField(declaration, { declaration = it }, label = { Text("Invoice Declaration") }, minLines = 2, modifier = Modifier.fillMaxWidth())
                     }
                 }
@@ -852,6 +877,7 @@ fun ProfilePartiesScreen(
                                 ifscCode = ifscCode.trim().uppercase(),
                                 panNo = panNo.trim().uppercase(),
                                 declaration = declaration.trim().ifBlank { BusinessProfile.DEFAULT_DECLARATION },
+                                jurisdiction = jurisdiction.trim(),
                                 signatoryName = signatoryName.trim().ifBlank { "Authorised Signatory" },
                                 invoicePrefix = invoicePrefix.trim(),
                                 nextInvoiceNumber = nextInvoiceText.toLongOrNull()?.coerceAtLeast(1L) ?: 1001L,

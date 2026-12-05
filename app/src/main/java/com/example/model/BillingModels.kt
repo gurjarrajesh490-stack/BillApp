@@ -129,6 +129,7 @@ data class BusinessProfile(
     val ifscCode: String = "",
     val panNo: String = "",
     val declaration: String = DEFAULT_DECLARATION,
+    val jurisdiction: String = "",
     val signatoryName: String = "Authorised Signatory",
     val invoicePrefix: String = "",
     val nextInvoiceNumber: Long = 1001L,

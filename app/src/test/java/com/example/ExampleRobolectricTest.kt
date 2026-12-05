@@ -406,4 +406,53 @@ class ExampleRobolectricTest {
         val afterClear = (store.observeStockMovements(uid) as kotlinx.coroutines.flow.StateFlow<List<com.example.model.StockMovement>>).value
         assertTrue(afterClear.isEmpty())
     }
+
+    @Test
+    fun `dynamic jurisdiction footer adapts to profile jurisdiction, city, state and survives backup`() {
+        assertEquals(
+            "All Subject to Kotputli Jurisdiction, E & O. E.",
+            IndianGstCalculator.formatJurisdictionFooter(
+                BusinessProfile(city = "Jaipur", state = "Rajasthan", jurisdiction = "Kotputli"),
+            ),
+        )
+        assertEquals(
+            "Subject to Mumbai Courts Only",
+            IndianGstCalculator.formatJurisdictionFooter(
+                BusinessProfile(jurisdiction = "Subject to Mumbai Courts Only"),
+            ),
+        )
+        assertEquals(
+            "All Subject to Jaipur Jurisdiction, E & O. E.",
+            IndianGstCalculator.formatJurisdictionFooter(
+                BusinessProfile(city = "Jaipur, Rajasthan - 302001", state = "Rajasthan"),
+            ),
+        )
+        assertEquals(
+            "All Subject to Delhi Jurisdiction, E & O. E.",
+            IndianGstCalculator.formatJurisdictionFooter(
+                BusinessProfile(city = "", state = "Delhi"),
+            ),
+        )
+        assertEquals(
+            "All Subject to Local Jurisdiction, E & O. E.",
+            IndianGstCalculator.formatJurisdictionFooter(
+                BusinessProfile(city = "", state = ""),
+            ),
+        )
+
+        val savedProfile = BusinessProfile(
+            companyName = "Jaipur Stone Co",
+            city = "Jaipur",
+            state = "Rajasthan",
+            jurisdiction = "Jaipur",
+        )
+        val json = BackupRestoreManager.buildBackupJson(
+            profile = savedProfile,
+            parties = emptyList(),
+            inventory = emptyList(),
+            invoices = emptyList(),
+        )
+        val restored = BackupRestoreManager.parseBackupJson(json)
+        assertEquals("Jaipur", restored.businessProfile?.jurisdiction)
+    }
 }

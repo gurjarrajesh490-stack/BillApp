@@ -61,6 +61,7 @@ service cloud.firestore {
         isOptStr(data, 'ifscCode', 20) &&
         isOptStr(data, 'panNo', 20) &&
         isOptStr(data, 'declaration', 500) &&
+        isOptStr(data, 'jurisdiction', 120) &&
         isOptStr(data, 'signatoryName', 100) &&
         isOptStr(data, 'invoicePrefix', 20) &&
         isOptStr(data, 'logoBase64', 150000) &&
@@ -192,7 +193,7 @@ service cloud.firestore {
         incoming().keys().hasAll(['userId', 'companyName', 'state', 'nextInvoiceNumber', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly([
           'userId', 'companyName', 'address', 'city', 'state', 'email', 'gstin', 'mobile',
-          'bankName', 'accountNo', 'ifscCode', 'panNo', 'declaration', 'signatoryName',
+          'bankName', 'accountNo', 'ifscCode', 'panNo', 'declaration', 'jurisdiction', 'signatoryName',
           'invoicePrefix', 'nextInvoiceNumber', 'logoBase64', 'signatureBase64',
           'invoiceTemplate', 'createdAt', 'updatedAt'
         ]) &&
@@ -206,7 +207,7 @@ service cloud.firestore {
         (
           incoming().diff(existing()).affectedKeys().hasOnly([
             'companyName', 'address', 'city', 'state', 'email', 'gstin', 'mobile',
-            'bankName', 'accountNo', 'ifscCode', 'panNo', 'declaration', 'signatoryName',
+            'bankName', 'accountNo', 'ifscCode', 'panNo', 'declaration', 'jurisdiction', 'signatoryName',
             'invoicePrefix', 'nextInvoiceNumber', 'logoBase64', 'signatureBase64',
             'invoiceTemplate', 'updatedAt'
           ]) ||

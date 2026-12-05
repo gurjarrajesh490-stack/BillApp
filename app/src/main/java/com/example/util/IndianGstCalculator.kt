@@ -162,6 +162,45 @@ object IndianGstCalculator {
         return sdf.format(Date(millis))
     }
 
+    /**
+     * Formats the invoice footer jurisdiction line dynamically from the user's BusinessProfile.
+     * Priority: explicit `jurisdiction` -> cleaned `city` -> `state` -> "Local".
+     */
+    fun formatJurisdictionFooter(profile: BusinessProfile): String {
+        val custom = profile.jurisdiction.trim()
+        if (custom.isNotEmpty()) {
+            return if (
+                custom.contains("jurisdiction", ignoreCase = true) ||
+                custom.startsWith("all subject to", ignoreCase = true) ||
+                custom.startsWith("subject to", ignoreCase = true)
+            ) {
+                custom
+            } else {
+                "All Subject to $custom Jurisdiction, E & O. E."
+            }
+        }
+        val cleanCity = extractCityNameForJurisdiction(profile.city)
+        if (cleanCity.isNotEmpty()) {
+            return "All Subject to $cleanCity Jurisdiction, E & O. E."
+        }
+        val cleanState = cleanStateName(profile.state, profile.gstin)
+        if (cleanState.isNotEmpty()) {
+            return "All Subject to $cleanState Jurisdiction, E & O. E."
+        }
+        return "All Subject to Local Jurisdiction, E & O. E."
+    }
+
+    private fun extractCityNameForJurisdiction(rawCity: String): String {
+        val trimmed = rawCity.trim()
+        if (trimmed.isEmpty()) return ""
+        val beforeComma = trimmed.substringBefore(",").trim()
+        val withoutPin = beforeComma
+            .replace(Regex("""\s*[-–]\s*\d{4,6}\s*$"""), "")
+            .replace(Regex("""\s+\d{6}\s*$"""), "")
+            .trim()
+        return withoutPin.ifBlank { beforeComma }
+    }
+
     fun round2(value: Double): Double =
         (value * 100.0).roundToLong() / 100.0
 

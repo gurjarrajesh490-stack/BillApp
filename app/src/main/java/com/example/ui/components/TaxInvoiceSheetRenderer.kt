@@ -262,11 +262,12 @@ private fun ClassicGstInvoiceSheet(
                                 Text("Mode/Terms of Payment", fontSize = 6.3.sp, lineHeight = 8.sp, color = inkColor, maxLines = 1)
                                 Text("Delivery Note", fontSize = 6.5.sp, lineHeight = 8.sp, color = inkColor, maxLines = 1)
                                 Text(
-                                    text = "Vehicle Number: ${invoice.vehicleNumber}",
+                                    text = "Vehicle Number",
                                     fontSize = 6.5.sp,
                                     lineHeight = 8.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = inkColor,
+                                    maxLines = 1,
                                 )
                             }
                             VerticalDivider(color = borderColor, thickness = 1.dp, modifier = Modifier.fillMaxHeight())
@@ -277,6 +278,14 @@ private fun ClassicGstInvoiceSheet(
                                 Text(invoice.ewayBillNumber.ifBlank { " " }, fontSize = 6.5.sp, lineHeight = 8.sp, color = inkColor, maxLines = 1)
                                 Text(invoice.paymentMode.ifBlank { " " }, fontSize = 6.5.sp, lineHeight = 8.sp, color = inkColor, maxLines = 1)
                                 Text(invoice.deliveryNote.ifBlank { " " }, fontSize = 6.5.sp, lineHeight = 8.sp, color = inkColor, maxLines = 1)
+                                Text(
+                                    text = invoice.vehicleNumber.ifBlank { " " },
+                                    fontSize = 6.5.sp,
+                                    lineHeight = 8.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = inkColor,
+                                    maxLines = 1,
+                                )
                             }
                         }
                     }
@@ -647,7 +656,7 @@ private fun ClassicGstInvoiceSheet(
             }
 
             Text(
-                text = "All Subject to Kotputli Jurisdiction, E & O. E.",
+                text = IndianGstCalculator.formatJurisdictionFooter(profile),
                 fontSize = 6.8.sp,
                 lineHeight = 9.sp,
                 color = inkColor.copy(alpha = 0.75f),
@@ -1189,7 +1198,7 @@ private fun StyledInvoiceSheet(
                 }
 
                 Text(
-                    text = "All Subject to Kotputli Jurisdiction, E & O. E.",
+                    text = IndianGstCalculator.formatJurisdictionFooter(profile),
                     fontSize = 7.5.sp,
                     color = mutedColor.copy(alpha = 0.75f),
                     textAlign = TextAlign.Center,
