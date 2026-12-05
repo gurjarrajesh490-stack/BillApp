@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -116,11 +117,43 @@ class KhataBillViewModel(
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
+    private val autoPurgedMovementIds = mutableSetOf<String>()
+
     init {
         migrateLegacyPrefsQuickLists()
         if (repository is SyncedBillingDataStore && repository.hasPendingOfflineWrites()) {
             viewModelScope.launch {
                 autoSyncPendingOfflineData(repository)
+            }
+        }
+        startAutoPurgeReversalMovements()
+    }
+
+    private fun startAutoPurgeReversalMovements() {
+        viewModelScope.launch {
+            combine(stockMovementsState, invoicesState) { movState, invState ->
+                if (movState is UiState.Success && invState is UiState.Success) {
+                    val activeInvoiceIds = invState.data.map { it.id }.toSet()
+                    movState.data.filter { mov ->
+                        mov.id.isNotBlank() &&
+                            mov.id !in autoPurgedMovementIds &&
+                            (
+                                mov.movementType.equals("REVERSAL", ignoreCase = true) ||
+                                    mov.note.contains("Reversed stock", ignoreCase = true) ||
+                                    (mov.referenceInvoiceId.isNotBlank() && mov.referenceInvoiceId !in activeInvoiceIds)
+                                )
+                    }.map { it.id }
+                } else {
+                    emptyList()
+                }
+            }.collect { staleIds ->
+                if (staleIds.isNotEmpty()) {
+                    autoPurgedMovementIds.addAll(staleIds)
+                    repository.deleteStockMovements(currentUserId, staleIds)
+                        .onFailure { err ->
+                            Log.w(TAG, "Auto-purge of REVERSAL/orphan stock movements failed", err)
+                        }
+                }
             }
         }
     }
@@ -533,6 +566,34 @@ class KhataBillViewModel(
         }
     }
 
+    fun deleteStockMovement(movementId: String) {
+        if (movementId.isBlank()) return
+        viewModelScope.launch {
+            val result = repository.deleteStockMovements(currentUserId, listOf(movementId))
+            result.onSuccess {
+                _snackbarMessage.value = "Ledger entry permanently deleted"
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Failed to delete ledger entry"
+            }
+        }
+    }
+
+    fun clearAllStockMovements() {
+        val loaded = (stockMovementsState.value as? UiState.Success)?.data ?: return
+        val ids = loaded.map { it.id }.filter { it.isNotBlank() }
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            _busy.value = true
+            val result = repository.deleteStockMovements(currentUserId, ids)
+            _busy.value = false
+            result.onSuccess { count ->
+                _snackbarMessage.value = "Cleared $count stock ledger entr${if (count == 1) "y" else "ies"} permanently"
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Failed to clear stock ledger"
+            }
+        }
+    }
+
     // --- INVOICE ACTIONS ---
 
     fun saveInvoice(
@@ -694,12 +755,13 @@ class KhataBillViewModel(
     fun restoreBackupFromUri(context: Context, uri: Uri) {
         viewModelScope.launch {
             _busy.value = true
+            val sellerState = currentSellerState()
             val parsedResult = withContext(Dispatchers.IO) {
-                BackupRestoreManager.readBackupFromUri(context, uri)
+                BackupRestoreManager.readBackupFromUri(context, uri, sellerState)
             }
             val bundle = parsedResult.getOrElse { err ->
                 _busy.value = false
-                _snackbarMessage.value = err.localizedMessage ?: "Invalid backup JSON file"
+                _snackbarMessage.value = err.localizedMessage ?: "Invalid backup file"
                 return@launch
             }
             val existingProfile = (profileState.value as? UiState.Success)?.data

@@ -236,6 +236,18 @@ class SyncedBillingDataStore(
         return cloudResult
     }
 
+    override suspend fun deleteStockMovements(
+        userId: String,
+        movementIds: List<String>,
+    ): Result<Int> {
+        val cloudResult = cloud.deleteStockMovements(userId, movementIds)
+        if (cloudResult.isSuccess) {
+            local.deleteStockMovements(userId, movementIds)
+            local.markOfflineWritesSynced(userId)
+        }
+        return cloudResult
+    }
+
     /**
      * Merges offline-created/restored data from [LocalBillingStore] into Firestore `users/{userId}/...`
      * with full deduplication so no bills, parties, stock items, or settings are lost or duplicated.

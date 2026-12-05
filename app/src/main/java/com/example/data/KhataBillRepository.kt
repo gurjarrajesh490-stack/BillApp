@@ -742,20 +742,30 @@ class KhataBillRepository(
             // Mutable working cache of inventory for accurate sequential math
             val invCache = existingInventory.associateBy { it.id }.toMutableMap()
 
-            // If editing an existing invoice that had updated stock, first reverse old stock impact
-            if (existingInvoice != null && existingInvoice.stockUpdated) {
-                applyInvoiceStockDelta(
-                    uid = uid,
-                    invoiceId = existingInvoice.id,
-                    invoiceNo = existingInvoice.invoiceNumber,
-                    partyName = existingInvoice.buyerName,
-                    items = existingInvoice.items,
-                    billType = BillType.fromRaw(existingInvoice.billType),
-                    reverse = true,
-                    invCache = invCache,
-                    autoCreateMissing = false,
-                    source = InvoiceSource.fromRaw(existingInvoice.source),
-                )
+            // If editing an existing invoice that had updated stock, reverse old stock impact cleanly
+            // and remove its old movement rows (no REVERSAL clutter left in Firebase!)
+            if (existingInvoice != null) {
+                if (existingInvoice.stockUpdated) {
+                    applyInvoiceStockDelta(
+                        uid = uid,
+                        invoiceId = existingInvoice.id,
+                        invoiceNo = existingInvoice.invoiceNumber,
+                        partyName = existingInvoice.buyerName,
+                        items = existingInvoice.items,
+                        billType = BillType.fromRaw(existingInvoice.billType),
+                        reverse = true,
+                        invCache = invCache,
+                        autoCreateMissing = false,
+                        source = InvoiceSource.fromRaw(existingInvoice.source),
+                    )
+                }
+                val oldMovIds = runCatching {
+                    movementsCol(uid).whereEqualTo("referenceInvoiceId", existingInvoice.id)
+                        .get().await().documents.map { it.id }
+                }.getOrDefault(emptyList())
+                if (oldMovIds.isNotEmpty()) {
+                    deleteStockMovements(uid, oldMovIds)
+                }
             }
 
             // Link or auto-create inventory items & compute new stock changes
@@ -1175,6 +1185,31 @@ class KhataBillRepository(
         }
     }
 
+    override suspend fun deleteStockMovements(
+        userId: String,
+        movementIds: List<String>,
+    ): Result<Int> {
+        val uniqueIds = movementIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (uniqueIds.isEmpty()) return Result.success(0)
+        val path = "users/$userId/stock_movements"
+        return try {
+            val uid = requireUserId(userId)
+            uniqueIds.chunked(450).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { movId ->
+                    batch.delete(movementsCol(uid).document(movId))
+                }
+                batch.commit().await()
+            }
+            Result.success(uniqueIds.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     private suspend fun applyInvoiceStockDelta(
         uid: String,
         invoiceId: String,
@@ -1273,30 +1308,28 @@ class KhataBillRepository(
                 val updated = matched.copy(currentStock = newBalance)
                 invCache[matched.id] = updated
 
-                val moveType = when {
-                    reverse -> StockMovementType.REVERSAL
-                    source != InvoiceSource.MANUAL -> StockMovementType.BULK_IMPORT
-                    billType == BillType.SALE -> StockMovementType.SALE_OUT
-                    else -> StockMovementType.PURCHASE_IN
+                // Never write REVERSAL clutter docs to Firebase when reversing stock for edits/deletes
+                if (!reverse) {
+                    val moveType = when {
+                        source != InvoiceSource.MANUAL -> StockMovementType.BULK_IMPORT
+                        billType == BillType.SALE -> StockMovementType.SALE_OUT
+                        else -> StockMovementType.PURCHASE_IN
+                    }
+                    recordStockMovement(
+                        uid = uid,
+                        itemId = matched.id,
+                        itemName = matched.name,
+                        hsnSac = matched.hsnSac,
+                        unit = matched.unit,
+                        movementType = moveType,
+                        quantityDelta = delta,
+                        balanceAfter = newBalance,
+                        referenceInvoiceId = invoiceId,
+                        referenceInvoiceNo = invoiceNo,
+                        partyName = partyName,
+                        note = "Auto stock update for ${billType.name} #$invoiceNo",
+                    )
                 }
-                recordStockMovement(
-                    uid = uid,
-                    itemId = matched.id,
-                    itemName = matched.name,
-                    hsnSac = matched.hsnSac,
-                    unit = matched.unit,
-                    movementType = moveType,
-                    quantityDelta = delta,
-                    balanceAfter = newBalance,
-                    referenceInvoiceId = invoiceId,
-                    referenceInvoiceNo = invoiceNo,
-                    partyName = partyName,
-                    note = if (reverse) {
-                        "Reversed stock for deleted/edited #$invoiceNo"
-                    } else {
-                        "Auto stock update for ${billType.name} #$invoiceNo"
-                    },
-                )
                 resolved.add(line.copy(inventoryItemId = matched.id))
             } else {
                 resolved.add(line)

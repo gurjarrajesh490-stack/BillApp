@@ -39,7 +39,7 @@ object BulkBillParser {
         sellerState: String,
         defaultBillType: BillType = BillType.SALE,
     ): List<BulkBillDraft> {
-        val trimmed = rawText.trim()
+        val trimmed = rawText.removePrefix("\uFEFF").trim()
         if (trimmed.isEmpty()) return emptyList()
 
         // 1. Tally XML format (even if saved as .txt like tallybackup.txt)
@@ -91,7 +91,7 @@ object BulkBillParser {
         // Verify at least one recognizable billing column header exists
         val knownCols = headers.count { col ->
             col in HEADER_INVOICE_NO || col in HEADER_BUYER || col in HEADER_ITEM ||
-                col in HEADER_QTY || col in HEADER_RATE || col in HEADER_TOTAL
+                col in HEADER_QTY || col in HEADER_RATE || col in HEADER_TAXABLE || col in HEADER_TOTAL
         }
         if (knownCols < 2) return emptyList()
 
@@ -129,7 +129,8 @@ object BulkBillParser {
             }
 
             val invoiceNo = getAny(HEADER_INVOICE_NO).ifBlank { "IMP-${autoCounter++}" }
-            val date = getAny(HEADER_DATE).ifBlank { IndianGstCalculator.todayFormatted() }
+            val rawDate = getAny(HEADER_DATE).ifBlank { IndianGstCalculator.todayFormatted() }
+            val date = IndianGstCalculator.formatDisplayDate(rawDate).ifBlank { IndianGstCalculator.todayFormatted() }
             val rawType = getAny(HEADER_BILL_TYPE)
             val billType = when {
                 rawType.contains("purch", ignoreCase = true) || rawType.contains("buy", ignoreCase = true) -> BillType.PURCHASE
@@ -140,11 +141,12 @@ object BulkBillParser {
             val buyerAddress = getAny(HEADER_BUYER_ADDRESS)
             val buyerCityPin = getAny(HEADER_BUYER_CITY_PIN)
             val buyerGstin = getAny(HEADER_BUYER_GSTIN).uppercase(Locale.US)
-            val buyerState = getAny(HEADER_BUYER_STATE).ifBlank { sellerState }
+            val rawBuyerState = getAny(HEADER_BUYER_STATE)
+            val buyerState = IndianGstCalculator.cleanStateName(rawBuyerState, buyerGstin).ifBlank { sellerState }
             val buyerMobile = getAny(HEADER_BUYER_MOBILE)
             val consigneeName = getAny(HEADER_CONSIGNEE_NAME)
             val consigneeAddress = getAny(HEADER_CONSIGNEE_ADDRESS)
-            val consigneeState = getAny(HEADER_CONSIGNEE_STATE)
+            val consigneeState = IndianGstCalculator.cleanStateName(getAny(HEADER_CONSIGNEE_STATE))
             val vehicleNo = getAny(HEADER_VEHICLE_NO).uppercase(Locale.US)
             val ewayBillNo = getAny(HEADER_EWAY_NO)
             val deliveryNote = getAny(HEADER_DELIVERY_NOTE)
@@ -157,13 +159,19 @@ object BulkBillParser {
             }
 
             val itemDesc = getAny(HEADER_ITEM).ifBlank { "Goods / Material" }
-            val hsn = getAny(HEADER_HSN)
+            val hsn = cleanHsn(getAny(HEADER_HSN))
             val qty = parseNumber(getAny(HEADER_QTY)).let { if (it <= 0.0) 1.0 else it }
-            val unit = getAny(HEADER_UNIT).uppercase(Locale.US).ifBlank { "PCS" }
+            val unit = getAny(HEADER_UNIT).uppercase(Locale.US).ifBlank { "TON" }
             val rawRate = parseNumber(getAny(HEADER_RATE))
+            val rawTaxable = parseNumber(getAny(HEADER_TAXABLE))
             val rawTotal = parseNumber(getAny(HEADER_TOTAL))
-            val rate = if (rawRate > 0.0) rawRate else if (rawTotal > 0.0 && qty > 0.0) rawTotal / qty else 0.0
-            val gst = parseNumber(getAny(HEADER_GST).replace("%", ""))
+            val rate = when {
+                rawRate > 0.0 -> rawRate
+                rawTaxable > 0.0 && qty > 0.0 -> IndianGstCalculator.round2(rawTaxable / qty)
+                rawTotal > 0.0 && qty > 0.0 -> IndianGstCalculator.round2(rawTotal / qty)
+                else -> 0.0
+            }
+            val gst = parseNumber(getAny(HEADER_GST).replace("%", "")).coerceIn(0.0, 100.0)
 
             rows.add(
                 RowRecord(
@@ -201,29 +209,30 @@ object BulkBillParser {
         return grouped.map { (_, groupRows) ->
             val first = groupRows.first()
             val taxType = IndianGstCalculator.detectTaxType(sellerState, first.buyerState)
+            val rawInvoice = Invoice(
+                invoiceNumber = first.invoiceNo.take(50),
+                invoiceDate = first.invoiceDate.take(30),
+                billType = first.billType.name,
+                paymentStatus = first.paymentStatus.name,
+                paymentMode = first.paymentMode.take(80),
+                source = InvoiceSource.BULK_CSV.name,
+                ewayBillNumber = first.ewayBillNo.take(50),
+                deliveryNote = first.deliveryNote.take(100),
+                vehicleNumber = first.vehicleNo.take(40),
+                buyerName = first.buyerName.take(150),
+                buyerAddress = first.buyerAddress.take(400),
+                buyerCityPin = first.buyerCityPin.take(150),
+                buyerGstin = first.buyerGstin.take(25),
+                buyerState = first.buyerState.take(100),
+                buyerMobile = first.buyerMobile.take(30),
+                consigneeName = first.consigneeName.take(150),
+                consigneeAddress = first.consigneeAddress.take(400),
+                consigneeState = first.consigneeState.take(100),
+                taxType = taxType.name,
+                items = groupRows.map { it.item }.take(50),
+            )
             val draftInvoice = IndianGstCalculator.recalculateInvoice(
-                Invoice(
-                    invoiceNumber = first.invoiceNo.take(50),
-                    invoiceDate = first.invoiceDate.take(30),
-                    billType = first.billType.name,
-                    paymentStatus = first.paymentStatus.name,
-                    paymentMode = first.paymentMode.take(80),
-                    source = InvoiceSource.BULK_CSV.name,
-                    ewayBillNumber = first.ewayBillNo.take(50),
-                    deliveryNote = first.deliveryNote.take(100),
-                    vehicleNumber = first.vehicleNo.take(40),
-                    buyerName = first.buyerName.take(150),
-                    buyerAddress = first.buyerAddress.take(400),
-                    buyerCityPin = first.buyerCityPin.take(150),
-                    buyerGstin = first.buyerGstin.take(25),
-                    buyerState = first.buyerState.take(100),
-                    buyerMobile = first.buyerMobile.take(30),
-                    consigneeName = first.consigneeName.take(150),
-                    consigneeAddress = first.consigneeAddress.take(400),
-                    consigneeState = first.consigneeState.take(100),
-                    taxType = taxType.name,
-                    items = groupRows.map { it.item }.take(50),
-                )
+                IndianGstCalculator.normalizeInvoice(rawInvoice, sellerState = sellerState),
             )
             BulkBillDraft(
                 localId = UUID.randomUUID().toString(),
@@ -402,6 +411,12 @@ object BulkBillParser {
         return cleaned.toDoubleOrNull() ?: 0.0
     }
 
+    private fun cleanHsn(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        return Regex("""^(\d+)\.0+$""").matchEntire(trimmed)?.groupValues?.get(1) ?: trimmed
+    }
+
     private val HEADER_INVOICE_NO = setOf("invoiceno", "invoicenumber", "billno", "billnumber", "invno", "inv", "voucherno")
     private val HEADER_DATE = setOf("date", "dated", "invoicedate", "billdate")
     private val HEADER_BILL_TYPE = setOf("billtype", "type", "txntype", "transactiontype", "vouchertype")
@@ -428,6 +443,7 @@ object BulkBillParser {
     private val HEADER_QTY = setOf("qty", "quantity", "weight", "netweight", "nos")
     private val HEADER_UNIT = setOf("unit", "per", "uom")
     private val HEADER_RATE = setOf("rate", "price", "unitprice", "saleprice")
-    private val HEADER_GST = setOf("gst", "gstrate", "taxrate", "tax", "igst", "gstpercent")
-    private val HEADER_TOTAL = setOf("amount", "total", "grandtotal", "taxablevalue", "linetotal")
+    private val HEADER_GST = setOf("gst", "gstrate", "taxrate", "gstpercent", "taxpercent")
+    private val HEADER_TAXABLE = setOf("taxableamount", "taxablevalue", "taxable")
+    private val HEADER_TOTAL = setOf("amount", "total", "totalamount", "grandtotal", "linetotal")
 }

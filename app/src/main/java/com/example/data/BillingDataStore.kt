@@ -85,4 +85,9 @@ interface BillingDataStore {
         existingInventory: List<InventoryItem>,
         relatedMovementIds: List<String> = emptyList(),
     ): Result<Int>
+
+    suspend fun deleteStockMovements(
+        userId: String,
+        movementIds: List<String>,
+    ): Result<Int>
 }

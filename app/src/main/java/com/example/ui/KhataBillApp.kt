@@ -237,7 +237,9 @@ fun KhataBillApp(
 
     val triggerBackupData: () -> Unit = { showBackupOptionsDialog = true }
     val triggerRestoreBackup: () -> Unit = {
-        openRestoreDocLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+        openRestoreDocLauncher.launch(
+            arrayOf("application/json", "text/csv", "text/comma-separated-values", "text/plain", "*/*"),
+        )
     }
 
     val activeProfile = (profileState as? UiState.Success)?.data ?: BusinessProfile()
@@ -513,6 +515,8 @@ fun KhataBillApp(
                             onSaveItem = { viewModel.saveInventoryItem(it) },
                             onAdjustStock = { item, delta, note -> viewModel.adjustStock(item, delta, note) },
                             onDeleteItem = { viewModel.deleteInventoryItem(it) },
+                            onDeleteMovement = { viewModel.deleteStockMovement(it) },
+                            onClearLedger = { viewModel.clearAllStockMovements() },
                         )
 
                         MainTab.PROFILE -> ProfilePartiesScreen(

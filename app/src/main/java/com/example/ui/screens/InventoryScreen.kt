@@ -55,6 +55,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.res.stringResource
+import com.example.R
 import com.example.model.InventoryItem
 import com.example.model.StockMovement
 import com.example.model.UiState
@@ -77,6 +80,8 @@ fun InventoryScreen(
     onSaveItem: (InventoryItem) -> Unit,
     onAdjustStock: (InventoryItem, Double, String) -> Unit,
     onDeleteItem: (String) -> Unit,
+    onDeleteMovement: (String) -> Unit = {},
+    onClearLedger: () -> Unit = {},
 ) {
     var selectedTab by remember { mutableStateOf(0) } // 0 = Stock Items, 1 = Auto Ledger
     var searchQuery by remember { mutableStateOf("") }
@@ -85,9 +90,16 @@ fun InventoryScreen(
     var editingItem by remember { mutableStateOf<InventoryItem?>(null) }
     var showItemDialog by remember { mutableStateOf(false) }
     var adjustingItem by remember { mutableStateOf<InventoryItem?>(null) }
+    var showClearLedgerConfirm by remember { mutableStateOf(false) }
 
     val allItems = (inventoryState as? UiState.Success)?.data ?: emptyList()
-    val allMovements = (movementsState as? UiState.Success)?.data ?: emptyList()
+    val rawMovements = (movementsState as? UiState.Success)?.data ?: emptyList()
+    val allMovements = remember(rawMovements) {
+        rawMovements.filterNot { mov ->
+            mov.movementType.equals("REVERSAL", ignoreCase = true) ||
+                mov.note.contains("Reversed stock", ignoreCase = true)
+        }
+    }
 
     val filteredItems = remember(allItems, searchQuery, stockFilter) {
         allItems.filter { item ->
@@ -245,19 +257,76 @@ fun InventoryScreen(
                             )
                         }
                     } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            items(allMovements, key = { it.id }) { mov ->
-                                StockMovementCard(mov)
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "${allMovements.size} active stock entries",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                TextButton(
+                                    onClick = { showClearLedgerConfirm = true },
+                                    colors = ButtonDefaults.textButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.error,
+                                    ),
+                                    modifier = Modifier.testTag("inventory_clear_ledger_button"),
+                                ) {
+                                    Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.inventory_clear_ledger))
+                                }
+                            }
+                            LazyColumn(
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(allMovements, key = { it.id }) { mov ->
+                                    StockMovementCard(
+                                        mov = mov,
+                                        onDelete = { onDeleteMovement(mov.id) },
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showClearLedgerConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearLedgerConfirm = false },
+            title = { Text(stringResource(R.string.inventory_clear_ledger_title)) },
+            text = { Text(stringResource(R.string.inventory_clear_ledger_body)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearLedgerConfirm = false
+                        onClearLedger()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.testTag("inventory_confirm_clear_ledger_button"),
+                ) {
+                    Text(stringResource(R.string.inventory_clear_ledger))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearLedgerConfirm = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 
     if (showItemDialog) {
@@ -363,7 +432,10 @@ private fun InventoryItemCard(
 }
 
 @Composable
-private fun StockMovementCard(mov: StockMovement) {
+private fun StockMovementCard(
+    mov: StockMovement,
+    onDelete: () -> Unit,
+) {
     val isPositive = mov.quantityDelta >= 0
     val dateStr = remember(mov.createdAt) {
         mov.createdAt?.toDate()?.let {
@@ -378,7 +450,7 @@ private fun StockMovementCard(mov: StockMovement) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -406,18 +478,31 @@ private fun StockMovementCard(mov: StockMovement) {
                 }
                 Text(dateStr, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Column(horizontalAlignment = Alignment.End) {
-                val sign = if (isPositive) "+" else ""
-                Text(
-                    text = "$sign${IndianGstCalculator.formatQty(mov.quantityDelta)} ${mov.unit}",
-                    style = MonoAmountStyle,
-                    color = if (isPositive) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error,
-                )
-                Text(
-                    text = "Bal: ${IndianGstCalculator.formatQty(mov.balanceAfter)}",
-                    style = MonoCodeStyle,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(horizontalAlignment = Alignment.End) {
+                    val sign = if (isPositive) "+" else ""
+                    Text(
+                        text = "$sign${IndianGstCalculator.formatQty(mov.quantityDelta)} ${mov.unit}",
+                        style = MonoAmountStyle,
+                        color = if (isPositive) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error,
+                    )
+                    Text(
+                        text = "Bal: ${IndianGstCalculator.formatQty(mov.balanceAfter)}",
+                        style = MonoCodeStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.testTag("delete_movement_${mov.id}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Delete,
+                        contentDescription = "Delete ledger entry",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }

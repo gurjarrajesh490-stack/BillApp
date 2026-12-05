@@ -385,18 +385,21 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                 val invoiceList = _invoices.value.toMutableList()
                 val existingInvoice = if (isEdit) invoiceList.firstOrNull { it.id == calculated.id } else null
 
-                if (existingInvoice != null && existingInvoice.stockUpdated) {
-                    applyInvoiceStockDeltaInternal(
-                        userId = userId,
-                        invoiceId = existingInvoice.id,
-                        invoiceNo = existingInvoice.invoiceNumber,
-                        partyName = existingInvoice.buyerName,
-                        items = existingInvoice.items,
-                        billType = BillType.fromRaw(existingInvoice.billType),
-                        reverse = true,
-                        autoCreateMissing = false,
-                        source = InvoiceSource.fromRaw(existingInvoice.source),
-                    )
+                if (existingInvoice != null) {
+                    if (existingInvoice.stockUpdated) {
+                        applyInvoiceStockDeltaInternal(
+                            userId = userId,
+                            invoiceId = existingInvoice.id,
+                            invoiceNo = existingInvoice.invoiceNumber,
+                            partyName = existingInvoice.buyerName,
+                            items = existingInvoice.items,
+                            billType = BillType.fromRaw(existingInvoice.billType),
+                            reverse = true,
+                            autoCreateMissing = false,
+                            source = InvoiceSource.fromRaw(existingInvoice.source),
+                        )
+                    }
+                    _movements.value = _movements.value.filterNot { it.referenceInvoiceId == existingInvoice.id }
                 }
 
                 val docId = if (isEdit) calculated.id else newId()
@@ -749,6 +752,25 @@ class LocalBillingStore(context: Context) : BillingDataStore {
             }
         }
 
+    override suspend fun deleteStockMovements(
+        userId: String,
+        movementIds: List<String>,
+    ): Result<Int> =
+        mutex.withLock {
+            runCatching {
+                val targetIds = movementIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                if (targetIds.isEmpty()) return@runCatching 0
+                val before = _movements.value.size
+                _movements.value = _movements.value.filterNot { it.id in targetIds }
+                val removed = before - _movements.value.size
+                if (removed > 0) {
+                    markOfflineDirtyIfNeeded(userId)
+                    persistToDisk()
+                }
+                removed
+            }
+        }
+
     private fun markOfflineDirtyIfNeeded(userId: String) {
         if (userId == OFFLINE_USER_ID) {
             pendingOfflineWrites = true
@@ -884,30 +906,27 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                 val matched = invList[matchIdx]
                 val newBalance = IndianGstCalculator.round3(matched.currentStock + delta)
                 invList[matchIdx] = matched.copy(currentStock = newBalance, updatedAt = now)
-                val moveType = when {
-                    reverse -> StockMovementType.REVERSAL
-                    source != InvoiceSource.MANUAL -> StockMovementType.BULK_IMPORT
-                    billType == BillType.SALE -> StockMovementType.SALE_OUT
-                    else -> StockMovementType.PURCHASE_IN
+                if (!reverse) {
+                    val moveType = when {
+                        source != InvoiceSource.MANUAL -> StockMovementType.BULK_IMPORT
+                        billType == BillType.SALE -> StockMovementType.SALE_OUT
+                        else -> StockMovementType.PURCHASE_IN
+                    }
+                    appendMovementInternal(
+                        userId = userId,
+                        itemId = matched.id,
+                        itemName = matched.name,
+                        hsnSac = matched.hsnSac,
+                        unit = matched.unit,
+                        movementType = moveType,
+                        quantityDelta = delta,
+                        balanceAfter = newBalance,
+                        referenceInvoiceId = invoiceId,
+                        referenceInvoiceNo = invoiceNo,
+                        partyName = partyName,
+                        note = "Auto stock update for ${billType.name} #$invoiceNo",
+                    )
                 }
-                appendMovementInternal(
-                    userId = userId,
-                    itemId = matched.id,
-                    itemName = matched.name,
-                    hsnSac = matched.hsnSac,
-                    unit = matched.unit,
-                    movementType = moveType,
-                    quantityDelta = delta,
-                    balanceAfter = newBalance,
-                    referenceInvoiceId = invoiceId,
-                    referenceInvoiceNo = invoiceNo,
-                    partyName = partyName,
-                    note = if (reverse) {
-                        "Reversed stock for deleted/edited #$invoiceNo"
-                    } else {
-                        "Auto stock update for ${billType.name} #$invoiceNo"
-                    },
-                )
                 resolved.add(line.copy(inventoryItemId = matched.id))
             } else {
                 resolved.add(line)

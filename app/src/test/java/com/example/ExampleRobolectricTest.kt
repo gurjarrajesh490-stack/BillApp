@@ -307,4 +307,103 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("dashboard_google_avatar", useUnmergedTree = true).assertIsDisplayed()
     }
+
+    @Test
+    fun `23-column CSV export and restore roundtrip matches user spreadsheet schema`() {
+        val sampleCsv = """
+            ${'\uFEFF'}Invoice No,Date,Type,Party Name,GSTIN,Mobile,Billing Address,Shipping Address,Place of Supply,Vehicle Number,Item Description,HSN,Qty,Unit,Rate,Taxable Amount,GST %,CGST,SGST,IGST,TCS,Round Off,Total Amount
+            1451,2026-09-01,Sale,YASH BUILDERS,09APUPT4690N1ZK,9958820196,"A-PAL VIHAR, LONI, GHAZIABAD, UTTAR PRADESH - 201102","Technocraft Ventures Limited, Kotputli, Rajasthan",Uttar Pradesh (09),RJ32GD0192,20mm,251710.0,44.64,TON,680.0,30355.2,5.0,0.0,0.0,1517.76,0.0,0.04,31873.0
+        """.trimIndent()
+
+        // Restore directly from CSV via BackupRestoreManager (must NOT reject with "expected a JSON object")
+        val bundle = BackupRestoreManager.parseBackupJson(sampleCsv, defaultSellerState = "Rajasthan")
+        assertEquals(1, bundle.invoices.size)
+        val inv = bundle.invoices.first()
+        assertEquals("1451", inv.invoiceNumber)
+        assertEquals("01/09/2026", inv.invoiceDate)
+        assertEquals("YASH BUILDERS", inv.buyerName)
+        assertEquals("09APUPT4690N1ZK", inv.buyerGstin)
+        assertEquals("RJ32GD0192", inv.vehicleNumber)
+        assertEquals("251710", inv.items.first().hsnSac)
+        assertEquals(44.64, inv.items.first().quantity, 0.0001)
+        assertEquals(5.0, inv.items.first().gstRate, 0.001)
+        assertEquals(30355.2, inv.taxableValue, 0.01)
+        assertEquals(1517.76, inv.igstAmount, 0.01)
+        assertEquals(31873.0, inv.grandTotal, 0.01)
+        assertEquals(1, bundle.parties.size)
+        assertEquals(1, bundle.savedVehicles.size)
+
+        // Export back to exact 23-column CSV
+        val profile = BusinessProfile(companyName = "SHREE BALAJI TRANSPORT", state = "Rajasthan", gstin = "08CEIPG4831F1ZM")
+        val exportedCsv = com.example.util.InvoiceCsvExporter.buildBillsCsv(listOf(inv), profile)
+        val lines = exportedCsv.trim().lines()
+        assertEquals(2, lines.size)
+        assertEquals(com.example.util.InvoiceCsvExporter.CSV_HEADER, lines[0])
+        assertTrue(lines[1].startsWith("1451,2026-09-01,Sale,YASH BUILDERS,09APUPT4690N1ZK,9958820196,"))
+        assertTrue(lines[1].contains("Uttar Pradesh (09)"))
+        assertTrue(lines[1].contains("RJ32GD0192"))
+        assertTrue(lines[1].contains(",20mm,251710,44.64,TON,680.0,30355.2,5.0,0.0,0.0,1517.76,0.0,0.04,31873.0"))
+
+        // Also test BOM-prefixed KhataBill JSON backup parses cleanly
+        val json = "\uFEFF" + BackupRestoreManager.buildBackupJson(
+            profile = profile,
+            parties = bundle.parties,
+            inventory = emptyList(),
+            invoices = listOf(inv),
+        )
+        val jsonRestored = BackupRestoreManager.parseBackupJson(json)
+        assertEquals(1, jsonRestored.invoices.size)
+        assertEquals("1451", jsonRestored.invoices.first().invoiceNumber)
+    }
+
+    @Test
+    fun `editing invoice does not create REVERSAL stock movements and deleteStockMovements works`() = kotlinx.coroutines.test.runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = com.example.data.LocalBillingStore(context)
+        val uid = com.example.data.LocalBillingStore.OFFLINE_USER_ID
+
+        val itemId = store.saveInventoryItem(
+            uid,
+            InventoryItem(name = "10MM Grit", hsnSac = "251710", unit = "TON", currentStock = 200.0, saleRate = 700.0, gstRate = 5.0),
+        ).getOrThrow()
+
+        val created = store.saveInvoiceWithAutoStock(
+            userId = uid,
+            rawInvoice = Invoice(
+                invoiceNumber = "2050",
+                buyerName = "Edit Test Party",
+                buyerState = "Rajasthan",
+                billType = BillType.SALE.name,
+                items = listOf(
+                    InvoiceLineItem(inventoryItemId = itemId, description = "10MM Grit", quantity = 20.0, rate = 700.0, unit = "TON", gstRate = 5.0),
+                ),
+            ),
+            existingInventory = emptyList(),
+            updateStock = true,
+        ).getOrThrow()
+
+        // Edit the same invoice to change qty from 20 to 30
+        store.saveInvoiceWithAutoStock(
+            userId = uid,
+            rawInvoice = created.copy(
+                items = listOf(
+                    InvoiceLineItem(inventoryItemId = itemId, description = "10MM Grit", quantity = 30.0, rate = 700.0, unit = "TON", gstRate = 5.0),
+                ),
+            ),
+            existingInventory = emptyList(),
+            updateStock = true,
+        ).getOrThrow()
+
+        val movements = (store.observeStockMovements(uid) as kotlinx.coroutines.flow.StateFlow<List<com.example.model.StockMovement>>).value
+        assertTrue(movements.none { it.movementType.equals("REVERSAL", ignoreCase = true) })
+        val stockAfterEdit = (store.observeInventory(uid) as kotlinx.coroutines.flow.StateFlow<List<InventoryItem>>).value
+            .first { it.id == itemId }.currentStock
+        assertEquals(170.0, stockAfterEdit, 0.001)
+
+        // Delete remaining movements via deleteStockMovements
+        val deletedMovs = store.deleteStockMovements(uid, movements.map { it.id }).getOrThrow()
+        assertEquals(movements.size, deletedMovs)
+        val afterClear = (store.observeStockMovements(uid) as kotlinx.coroutines.flow.StateFlow<List<com.example.model.StockMovement>>).value
+        assertTrue(afterClear.isEmpty())
+    }
 }

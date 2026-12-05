@@ -103,4 +103,9 @@
     <string name="refer_share_invite">Share Invite Text &amp; Link</string>
     <string name="refer_copy_invite">Copy Full Invite &amp; Link</string>
     <string name="refer_card_button">Refer &amp; Share APK</string>
+    <string name="bills_share_selected_csv">Share CSV / Excel</string>
+    <string name="bills_save_selected_csv">Download CSV</string>
+    <string name="inventory_clear_ledger">Clear Ledger</string>
+    <string name="inventory_clear_ledger_title">Clear Auto Ledger?</string>
+    <string name="inventory_clear_ledger_body">Permanently delete all stock movement logs from this device and Firebase? Your current inventory stock balances will stay unchanged.</string>
 </resources>

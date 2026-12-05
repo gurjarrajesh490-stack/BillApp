@@ -1,5 +1,6 @@
 package com.example.util
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -156,6 +157,7 @@ object BackupRestoreManager {
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, "KhataBill Backup ($fileName)")
             putExtra(Intent.EXTRA_TEXT, "KhataBill offline backup file: $fileName")
+            clipData = ClipData.newRawUri(fileName, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = Intent.createChooser(shareIntent, "Share Backup (WhatsApp / Drive / Files)").apply {
@@ -166,7 +168,8 @@ object BackupRestoreManager {
     }
 
     fun writeBackupToUri(context: Context, uri: Uri, jsonContent: String): Result<Unit> = runCatching {
-        val output = context.contentResolver.openOutputStream(uri)
+        val output = runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
+            ?: context.contentResolver.openOutputStream(uri)
             ?: throw IllegalStateException("Could not open selected location for writing.")
         output.use { stream ->
             stream.write(jsonContent.toByteArray(Charsets.UTF_8))
@@ -174,19 +177,68 @@ object BackupRestoreManager {
         }
     }
 
-    fun readBackupFromUri(context: Context, uri: Uri): Result<BillingBackupBundle> = runCatching {
-        val raw = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
-            it.readText()
-        } ?: throw IllegalArgumentException("Could not read selected backup file.")
-        parseBackupJson(raw)
+    fun readBackupFromUri(
+        context: Context,
+        uri: Uri,
+        defaultSellerState: String = "Rajasthan",
+    ): Result<BillingBackupBundle> = runCatching {
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: throw IllegalArgumentException("Could not read selected backup file.")
+        require(bytes.isNotEmpty()) { "Selected backup file is empty." }
+        val raw = decodeBackupBytes(bytes)
+        parseBackupJson(raw, defaultSellerState)
     }
 
-    fun parseBackupJson(rawJson: String): BillingBackupBundle {
-        val trimmed = rawJson.trim()
-        require(trimmed.startsWith("{")) {
-            "Invalid backup file: expected a JSON object."
+    private fun decodeBackupBytes(bytes: ByteArray): String {
+        val text = when {
+            bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte() ->
+                String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+            bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() ->
+                String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+            bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() ->
+                String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+            else -> String(bytes, Charsets.UTF_8)
         }
-        val root = JSONObject(trimmed)
+        return text.replace("\uFEFF", "").replace("\u0000", "")
+    }
+
+    fun parseBackupJson(
+        rawJson: String,
+        defaultSellerState: String = "Rajasthan",
+    ): BillingBackupBundle {
+        var cleaned = rawJson.replace("\uFEFF", "").replace("\u0000", "").trim()
+        require(cleaned.isNotEmpty()) { "Selected backup file is empty." }
+
+        // Handle double-encoded JSON strings (e.g. "{\"format\":...}")
+        if (cleaned.startsWith("\"") && cleaned.endsWith("\"") && cleaned.length > 2) {
+            runCatching {
+                val unwrapped = org.json.JSONTokener(cleaned).nextValue() as? String
+                if (!unwrapped.isNullOrBlank()) cleaned = unwrapped.trim()
+            }
+        }
+
+        // If the user picked a KhataBill CSV / Excel export or Tally XML in Restore Backup, restore it cleanly!
+        if (!cleaned.startsWith("{")) {
+            val fromMultiFormat = tryParseNonObjectBackup(cleaned, defaultSellerState)
+            if (fromMultiFormat != null) return fromMultiFormat
+            // Last attempt: extract embedded JSON object if leading metadata/text preceded '{'
+            val firstBrace = cleaned.indexOf('{')
+            val lastBrace = cleaned.lastIndexOf('}')
+            if (firstBrace >= 0 && lastBrace > firstBrace) {
+                val candidate = cleaned.substring(firstBrace, lastBrace + 1)
+                if (runCatching { JSONObject(candidate) }.isSuccess) {
+                    cleaned = candidate
+                }
+            }
+        }
+
+        val root = runCatching { JSONObject(cleaned) }.getOrElse {
+            val fallback = tryParseNonObjectBackup(cleaned, defaultSellerState)
+            if (fallback != null) return fallback
+            throw IllegalArgumentException(
+                "Could not read this backup file. Please select a KhataBill .json backup or .csv bills file.",
+            )
+        }
 
         val profileObj = root.optJSONObject("businessSettings")
             ?: root.optJSONObject("businessProfile")
@@ -220,18 +272,32 @@ object BackupRestoreManager {
 
         val invoicesArr = root.optJSONArray("invoices")
             ?: root.optJSONArray("bills")
+            ?: root.optJSONArray("vouchers")
+            ?: root.optJSONArray("sales")
+            ?: root.optJSONArray("data")
             ?: JSONArray()
         val parsedInvoices = buildList {
             for (i in 0 until invoicesArr.length()) {
                 invoicesArr.optJSONObject(i)?.let { obj ->
                     val inv = decodeInvoice(
                         obj = obj,
-                        sellerState = parsedProfile?.state.orEmpty(),
+                        sellerState = parsedProfile?.state.orEmpty().ifBlank { defaultSellerState },
                         parties = parsedParties,
                     )
                     if (inv.invoiceNumber.isNotBlank() && inv.buyerName.isNotBlank()) {
                         add(inv)
                     }
+                }
+            }
+            // Support single-invoice JSON objects as well
+            if (isEmpty() && (root.has("invoiceNumber") || root.has("invoiceNo")) && (root.has("buyerName") || root.has("partyName"))) {
+                val single = decodeInvoice(
+                    obj = root,
+                    sellerState = parsedProfile?.state.orEmpty().ifBlank { defaultSellerState },
+                    parties = parsedParties,
+                )
+                if (single.invoiceNumber.isNotBlank() && single.buyerName.isNotBlank()) {
+                    add(single)
                 }
             }
         }
@@ -303,6 +369,81 @@ object BackupRestoreManager {
             invoices = parsedInvoices,
             savedShippingAddresses = parsedShipping,
             savedVehicles = parsedVehicles,
+        )
+    }
+
+    private fun tryParseNonObjectBackup(
+        cleaned: String,
+        defaultSellerState: String,
+    ): BillingBackupBundle? {
+        val drafts = runCatching {
+            BulkBillParser.parseTextContent(
+                rawText = cleaned,
+                fileName = "backup_import",
+                sellerState = defaultSellerState.ifBlank { "Rajasthan" },
+                defaultBillType = BillType.SALE,
+            )
+        }.getOrNull().orEmpty()
+        if (drafts.isEmpty()) return null
+
+        val invoices = drafts.map { it.invoice }
+            .filter { it.invoiceNumber.isNotBlank() && it.buyerName.isNotBlank() }
+        if (invoices.isEmpty()) return null
+
+        val partiesByKey = linkedMapOf<String, Party>()
+        val vehiclesByKey = linkedMapOf<String, SavedVehicle>()
+        val shippingByKey = linkedMapOf<String, SavedShippingAddress>()
+
+        for (inv in invoices) {
+            val partyKey = inv.buyerGstin.trim().uppercase(Locale.US).ifBlank {
+                inv.buyerName.trim().lowercase(Locale.US)
+            }
+            if (partyKey.isNotBlank() && partyKey !in partiesByKey) {
+                partiesByKey[partyKey] = Party(
+                    name = inv.buyerName.trim(),
+                    partyType = if (inv.billType == BillType.PURCHASE.name) PartyType.SUPPLIER.name else PartyType.BUYER.name,
+                    address = inv.buyerAddress.trim(),
+                    cityPin = inv.buyerCityPin.trim(),
+                    state = inv.buyerState.trim(),
+                    gstin = inv.buyerGstin.trim().uppercase(Locale.US),
+                    mobile = inv.buyerMobile.trim(),
+                    consigneeName = inv.consigneeName.trim(),
+                    consigneeAddress = inv.consigneeAddress.trim(),
+                    consigneeState = inv.consigneeState.trim(),
+                )
+            }
+            val vNo = inv.vehicleNumber.trim().uppercase(Locale.US).replace(" ", "")
+            if (vNo.isNotBlank() && vNo !in vehiclesByKey) {
+                vehiclesByKey[vNo] = SavedVehicle(vehicleNumber = vNo)
+            }
+            val shipName = inv.consigneeName.trim()
+            val shipAddr = inv.consigneeAddress.trim()
+            if ((shipName.isNotBlank() && !shipName.equals(inv.buyerName.trim(), ignoreCase = true)) || shipAddr.isNotBlank()) {
+                val shipKey = "${shipName.lowercase(Locale.US)}|${shipAddr.lowercase(Locale.US)}"
+                if (shipKey !in shippingByKey && !shipName.equals(inv.buyerName.trim(), ignoreCase = true)) {
+                    shippingByKey[shipKey] = SavedShippingAddress(
+                        name = shipName,
+                        address = shipAddr,
+                        state = inv.consigneeState.trim(),
+                    )
+                }
+            }
+        }
+
+        val nextCounter = computeNextInvoiceCounter(
+            profileNextCounter = null,
+            invoices = invoices,
+        )
+        return BillingBackupBundle(
+            format = "khatabill_csv_restore_v1",
+            exportedAt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date()),
+            latestInvoiceCounter = nextCounter,
+            businessProfile = null,
+            parties = partiesByKey.values.toList(),
+            inventory = emptyList(),
+            invoices = invoices,
+            savedShippingAddresses = shippingByKey.values.toList(),
+            savedVehicles = vehiclesByKey.values.toList(),
         )
     }
 

@@ -231,29 +231,61 @@ object TaxInvoicePdfGenerator {
         }
         val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 8.2f
+            textSize = 7.4f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val headerRightPaint = Paint(headerPaint).apply { textAlign = Paint.Align.RIGHT }
         val boldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#0F172A")
-            textSize = 8.4f
+            textSize = 7.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val boldRightPaint = Paint(boldPaint).apply { textAlign = Paint.Align.RIGHT }
+        val kpiValuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            textSize = 9.0f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
         val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#1E293B")
-            textSize = 8.0f
+            textSize = 7.2f
         }
         val bodyRightPaint = Paint(bodyPaint).apply { textAlign = Paint.Align.RIGHT }
         val mutedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#64748B")
-            textSize = 7.6f
+            textSize = 7.4f
+        }
+
+        fun fitText(raw: String, paint: Paint, maxWidth: Float): String {
+            val clean = raw.replace(Regex("\\s+"), " ").trim()
+            if (clean.isEmpty() || paint.measureText(clean) <= maxWidth) return clean
+            val ellipsis = "…"
+            val targetWidth = (maxWidth - paint.measureText(ellipsis)).coerceAtLeast(4f)
+            var end = clean.length
+            while (end > 1 && paint.measureText(clean, 0, end) > targetWidth) {
+                end--
+            }
+            return clean.substring(0, end).trimEnd() + ellipsis
         }
 
         val totalTaxable = invoices.sumOf { it.taxableValue }
         val totalGst = invoices.sumOf { it.totalTax }
         val totalGrand = invoices.sumOf { it.grandTotal }
+        val totalQty = IndianGstCalculator.round3(
+            invoices.sumOf { inv ->
+                if (inv.totalQty > 0.0) inv.totalQty else inv.items.sumOf { it.quantity }
+            },
+        )
+        val distinctUnits = invoices
+            .flatMap { it.items }
+            .map { it.unit.trim().uppercase(Locale.US) }
+            .filter { it.isNotBlank() }
+            .distinct()
+        val commonUnit = distinctUnits.singleOrNull().orEmpty()
+        val totalQtyLabel = buildString {
+            append(IndianGstCalculator.formatQty(totalQty))
+            if (commonUnit.isNotBlank()) append(" $commonUnit")
+        }
         val paidTotal = invoices.filter { it.paymentStatus == PaymentStatus.PAID.name }.sumOf { it.grandTotal }
         val unpaidTotal = (totalGrand - paidTotal).coerceAtLeast(0.0)
 
@@ -278,50 +310,67 @@ object TaxInvoicePdfGenerator {
             val filterLine = buildString {
                 append("Party: $partyLabel")
                 if (dateRangeLabel.isNotBlank()) append("  •  Period: $dateRangeLabel")
-                append("  •  Total Bills: ${invoices.size}")
+                append("  •  Bills: ${invoices.size}")
+                if (totalQty > 0.0) append("  •  Total Qty: $totalQtyLabel")
                 if (chunks.size > 1) append("  (Summary ${chunkIndex + 1}/${chunks.size})")
             }
-            canvas.drawText(filterLine, left + 12f, y + 54f, whiteSubPaint)
+            canvas.drawText(fitText(filterLine, whiteSubPaint, (right - left) - 24f), left + 12f, y + 54f, whiteSubPaint)
 
             y += bannerHeight + 12f
 
             // Summary KPI Strip on first cover page
             if (chunkIndex == 0) {
-                val stripHeight = 40f
+                val stripHeight = 42f
                 val cardGap = 8f
                 val cardW = (right - left - cardGap * 2) / 3f
                 val kpis = listOf(
-                    Triple("TOTAL AMOUNT", IndianGstCalculator.formatIndianCurrency(totalGrand), "${invoices.size} Selected Bills"),
-                    Triple("TOTAL GST", IndianGstCalculator.formatIndianCurrency(totalGst), "Taxable: ${IndianGstCalculator.formatIndianCurrency(totalTaxable)}"),
-                    Triple("BALANCE DUE", IndianGstCalculator.formatIndianCurrency(unpaidTotal), "Paid: ${IndianGstCalculator.formatIndianCurrency(paidTotal)}"),
+                    Triple(
+                        "TOTAL AMOUNT",
+                        IndianGstCalculator.formatIndianCurrency(totalGrand),
+                        "${invoices.size} Bills • Qty: $totalQtyLabel",
+                    ),
+                    Triple(
+                        "TOTAL GST",
+                        IndianGstCalculator.formatIndianCurrency(totalGst),
+                        "Taxable: ${IndianGstCalculator.formatIndianCurrency(totalTaxable)}",
+                    ),
+                    Triple(
+                        "BALANCE DUE",
+                        IndianGstCalculator.formatIndianCurrency(unpaidTotal),
+                        "Paid: ${IndianGstCalculator.formatIndianCurrency(paidTotal)}",
+                    ),
                 )
                 kpis.forEachIndexed { idx, (label, value, sub) ->
                     val cx = left + idx * (cardW + cardGap)
                     canvas.drawRect(cx, y, cx + cardW, y + stripHeight, lightStripe)
                     canvas.drawRect(cx, y, cx + cardW, y + stripHeight, borderPaint)
                     canvas.drawText(label, cx + 8f, y + 12f, mutedPaint)
-                    canvas.drawText(value, cx + 8f, y + 25f, boldPaint)
-                    canvas.drawText(sub, cx + 8f, y + 35f, mutedPaint)
+                    canvas.drawText(fitText(value, kpiValuePaint, cardW - 14f), cx + 8f, y + 25f, kpiValuePaint)
+                    canvas.drawText(fitText(sub, mutedPaint, cardW - 14f), cx + 8f, y + 36f, mutedPaint)
                 }
                 y += stripHeight + 12f
             }
 
-            // Table Header
-            val colSn = left + 6f
-            val colInv = left + 30f
-            val colDate = left + 106f
-            val colParty = left + 168f
-            val colTaxable = right - 178f
-            val colGst = right - 114f
-            val colTotal = right - 44f
-            val colStatus = right - 6f
+            // 10-column Table Header fitted cleanly within 539pt (left=28..right=567)
+            val colSn = left + 4f
+            val colInv = left + 22f
+            val colDate = left + 68f
+            val colParty = left + 112f
+            val colItem = left + 214f
+            val colQty = left + 346f        // right-aligned (54pt)
+            val colTaxable = left + 400f    // right-aligned (52pt)
+            val colGst = left + 442f        // right-aligned (40pt)
+            val colTotal = left + 496f      // right-aligned (52pt)
+            val colStatus = right - 4f      // right-aligned (39pt)
 
             val headerH = 22f
             canvas.drawRect(left, y, right, y + headerH, navyBg)
             canvas.drawText("#", colSn, y + 14f, headerPaint)
-            canvas.drawText("Invoice No", colInv, y + 14f, headerPaint)
+            canvas.drawText("Inv No", colInv, y + 14f, headerPaint)
             canvas.drawText("Date", colDate, y + 14f, headerPaint)
             canvas.drawText("Buyer / Party", colParty, y + 14f, headerPaint)
+            canvas.drawText("Item", colItem, y + 14f, headerPaint)
+            canvas.drawText("Qty", colQty, y + 14f, headerRightPaint)
             canvas.drawText("Taxable", colTaxable, y + 14f, headerRightPaint)
             canvas.drawText("GST", colGst, y + 14f, headerRightPaint)
             canvas.drawText("Total", colTotal, y + 14f, headerRightPaint)
@@ -336,16 +385,37 @@ object TaxInvoicePdfGenerator {
                 }
                 canvas.drawRect(left, y, right, y + rowH, borderPaint)
 
-                val invNoText = inv.invoiceNumber.take(14)
-                val partyText = inv.buyerName.take(26)
+                val invNoText = fitText(inv.invoiceNumber, boldPaint, 43f)
+                val dateText = fitText(IndianGstCalculator.formatDisplayDate(inv.invoiceDate), bodyPaint, 42f)
+                val partyText = fitText(inv.buyerName, bodyPaint, 98f)
+
+                val primaryItemDesc = inv.items.firstOrNull()?.description?.trim().orEmpty()
+                val rawItemLabel = when {
+                    inv.items.isEmpty() -> "-"
+                    inv.items.size == 1 -> primaryItemDesc.ifBlank { "-" }
+                    else -> "${primaryItemDesc.ifBlank { "Item" }} +${inv.items.size - 1}"
+                }
+                val itemText = fitText(rawItemLabel, bodyPaint, 76f)
+
+                val rowQty = if (inv.totalQty > 0.0) inv.totalQty else inv.items.sumOf { it.quantity }
+                val rowUnits = inv.items.map { it.unit.trim().uppercase(Locale.US) }.filter { it.isNotBlank() }.distinct()
+                val rawQtyText = buildString {
+                    append(IndianGstCalculator.formatQty(rowQty))
+                    val singleUnit = rowUnits.singleOrNull()
+                    if (!singleUnit.isNullOrBlank()) append(" $singleUnit")
+                }
+                val qtyText = fitText(rawQtyText, bodyRightPaint, 53f)
+
                 canvas.drawText("${runningSerial++}", colSn, y + 14f, bodyPaint)
                 canvas.drawText(invNoText, colInv, y + 14f, boldPaint)
-                canvas.drawText(inv.invoiceDate.take(10), colDate, y + 14f, bodyPaint)
+                canvas.drawText(dateText, colDate, y + 14f, bodyPaint)
                 canvas.drawText(partyText, colParty, y + 14f, bodyPaint)
+                canvas.drawText(itemText, colItem, y + 14f, bodyPaint)
+                canvas.drawText(qtyText, colQty, y + 14f, bodyRightPaint)
                 canvas.drawText(String.format(Locale.US, "%.2f", inv.taxableValue), colTaxable, y + 14f, bodyRightPaint)
                 canvas.drawText(String.format(Locale.US, "%.2f", inv.totalTax), colGst, y + 14f, bodyRightPaint)
                 canvas.drawText(String.format(Locale.US, "%.2f", inv.grandTotal), colTotal, y + 14f, boldRightPaint)
-                canvas.drawText(inv.paymentStatus.take(7), colStatus, y + 14f, bodyRightPaint)
+                canvas.drawText(fitText(inv.paymentStatus, bodyRightPaint, 38f), colStatus, y + 14f, bodyRightPaint)
                 y += rowH
             }
 
@@ -355,6 +425,7 @@ object TaxInvoicePdfGenerator {
                 canvas.drawRect(left, y, right, y + totalH, totalFill)
                 canvas.drawRect(left, y, right, y + totalH, borderPaint)
                 canvas.drawText("GRAND TOTAL (${invoices.size} Bills)", colInv, y + 16f, boldPaint)
+                canvas.drawText(fitText(totalQtyLabel, boldRightPaint, 54f), colQty, y + 16f, boldRightPaint)
                 canvas.drawText(String.format(Locale.US, "%.2f", totalTaxable), colTaxable, y + 16f, boldRightPaint)
                 canvas.drawText(String.format(Locale.US, "%.2f", totalGst), colGst, y + 16f, boldRightPaint)
                 canvas.drawText(String.format(Locale.US, "%.2f", totalGrand), colTotal, y + 16f, boldRightPaint)
@@ -390,6 +461,7 @@ object TaxInvoicePdfGenerator {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = android.content.ClipData.newRawUri(file.name, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = Intent.createChooser(intent, chooserTitle).apply {

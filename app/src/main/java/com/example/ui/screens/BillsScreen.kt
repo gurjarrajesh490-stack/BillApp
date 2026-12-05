@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -86,6 +87,7 @@ import com.example.model.PaymentStatus
 import com.example.model.UiState
 import com.example.ui.theme.MonoAmountStyle
 import com.example.util.IndianGstCalculator
+import com.example.util.InvoiceCsvExporter
 import com.example.util.TaxInvoicePdfGenerator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -287,6 +289,31 @@ fun BillsScreen(
                         onShowMessage("Saved PDF with $count bill(s) to phone storage")
                     }.onFailure { err ->
                         onShowMessage(err.localizedMessage ?: "Failed to save bulk PDF")
+                    }
+                }
+            }
+        },
+    )
+
+    val saveBulkCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv"),
+        onResult = { uri ->
+            if (uri != null && selectedInvoices.isNotEmpty()) {
+                scope.launch {
+                    exportingPdf = true
+                    val result = withContext(Dispatchers.IO) {
+                        InvoiceCsvExporter.saveBulkCsvToUri(
+                            context = context,
+                            uri = uri,
+                            invoices = selectedInvoices,
+                            profile = profile,
+                        )
+                    }
+                    exportingPdf = false
+                    result.onSuccess { count ->
+                        onShowMessage("Saved Excel/CSV with $count bill(s) to phone storage")
+                    }.onFailure { err ->
+                        onShowMessage(err.localizedMessage ?: "Failed to save CSV file")
                     }
                 }
             }
@@ -905,6 +932,65 @@ fun BillsScreen(
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 text = stringResource(R.string.bills_delete_selected),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    exportingPdf = true
+                                    val result = withContext(Dispatchers.IO) {
+                                        InvoiceCsvExporter.exportAndShareBulkCsv(
+                                            context = context,
+                                            invoices = selectedInvoices,
+                                            profile = profile,
+                                            partyLabel = activePartyLabel,
+                                        )
+                                    }
+                                    exportingPdf = false
+                                    result.onFailure { err ->
+                                        onShowMessage(err.localizedMessage ?: "Failed to share CSV file")
+                                    }
+                                }
+                            },
+                            enabled = !exportingPdf,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("bills_share_bulk_csv_button"),
+                        ) {
+                            Icon(Icons.Filled.TableChart, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.bills_share_selected_csv),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                val suggestedCsv = InvoiceCsvExporter.defaultBulkCsvFileName(
+                                    partyLabel = activePartyLabel,
+                                    billCount = selectedInvoices.size,
+                                )
+                                saveBulkCsvLauncher.launch(suggestedCsv)
+                            },
+                            enabled = !exportingPdf,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("bills_save_bulk_csv_button"),
+                        ) {
+                            Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.bills_save_selected_csv),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )

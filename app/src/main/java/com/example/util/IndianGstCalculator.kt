@@ -148,6 +148,20 @@ object IndianGstCalculator {
         return trimmed
     }
 
+    /**
+     * Formats an invoice date string into ISO format "yyyy-MM-dd" (e.g. "01/09/2026" -> "2026-09-01")
+     * for Excel/CSV exports.
+     */
+    fun formatIsoDate(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val millis = parseInvoiceDateMillis(trimmed) ?: return trimmed
+        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        return sdf.format(Date(millis))
+    }
+
     fun round2(value: Double): Double =
         (value * 100.0).roundToLong() / 100.0
 
