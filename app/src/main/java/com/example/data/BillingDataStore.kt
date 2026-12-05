@@ -1,13 +1,20 @@
 package com.example.data
 
+import com.example.model.AccountMode
+import com.example.model.AppSubscriptionSettings
 import com.example.model.BusinessProfile
 import com.example.model.InventoryItem
 import com.example.model.Invoice
 import com.example.model.Party
 import com.example.model.PaymentStatus
+import com.example.model.RegisteredUserEntry
 import com.example.model.SavedShippingAddress
 import com.example.model.SavedVehicle
 import com.example.model.StockMovement
+import com.example.model.SubscriptionMandateRequest
+import com.example.model.SubscriptionPlanConfig
+import com.example.model.TeamMember
+import com.example.model.WorkspaceLink
 import com.example.util.BillingBackupBundle
 import com.example.util.RestoreSummary
 import kotlinx.coroutines.flow.Flow
@@ -21,7 +28,45 @@ interface BillingDataStore {
     fun observeShippingAddresses(userId: String): Flow<List<SavedShippingAddress>>
     fun observeVehicles(userId: String): Flow<List<SavedVehicle>>
 
+    fun observeSubscriptionConfig(): Flow<SubscriptionPlanConfig>
+    fun observeAppSubscriptionSettings(): Flow<AppSubscriptionSettings>
+    fun observeAllRegisteredUsers(): Flow<List<RegisteredUserEntry>>
+    fun observeTeamMembers(userId: String): Flow<List<TeamMember>>
+    fun observeSharedWorkspaces(memberEmail: String): Flow<List<WorkspaceLink>>
+    fun observeSubscriptionRequests(userId: String, isAdmin: Boolean): Flow<List<SubscriptionMandateRequest>>
+
     suspend fun saveProfile(userId: String, profile: BusinessProfile): Result<Unit>
+    suspend fun syncUserSessionProfile(
+        userId: String,
+        email: String,
+        displayName: String,
+        currentPlan: String,
+        planStatus: String,
+    ): Result<Unit>
+    suspend fun completeQuickBusinessProfile(
+        userId: String,
+        firmName: String,
+        mobileNumber: String,
+        email: String,
+        displayName: String,
+    ): Result<Unit>
+    suspend fun saveAppSubscriptionSettings(settings: AppSubscriptionSettings): Result<Unit>
+    suspend fun ensureTrialInitialized(userId: String, freeTrialDays: Int): Result<Unit>
+    suspend fun updateAccountMode(userId: String, accountMode: AccountMode): Result<Unit>
+    suspend fun saveSubscriptionConfig(config: SubscriptionPlanConfig): Result<Unit>
+    suspend fun saveTeamMember(
+        ownerUid: String,
+        ownerCompanyName: String,
+        ownerEmail: String,
+        member: TeamMember,
+    ): Result<Unit>
+    suspend fun deleteTeamMember(ownerUid: String, member: TeamMember): Result<Unit>
+    suspend fun submitSubscriptionMandateRequest(request: SubscriptionMandateRequest): Result<Unit>
+    suspend fun reviewSubscriptionMandateRequest(
+        request: SubscriptionMandateRequest,
+        approve: Boolean,
+    ): Result<Unit>
+
     suspend fun saveParty(userId: String, party: Party): Result<Unit>
     suspend fun deleteParty(userId: String, partyId: String): Result<Unit>
 
@@ -90,4 +135,6 @@ interface BillingDataStore {
         userId: String,
         movementIds: List<String>,
     ): Result<Int>
+
+    suspend fun deleteAccountData(userId: String): Result<Unit>
 }

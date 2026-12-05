@@ -455,4 +455,178 @@ class ExampleRobolectricTest {
         val restored = BackupRestoreManager.parseBackupJson(json)
         assertEquals("Jaipur", restored.businessProfile?.jurisdiction)
     }
+
+    @Test
+    fun `subscription calculator handles 3-day trial, multi-user fees, and PhonePe validations`() {
+        val cfg = com.example.model.SubscriptionPlanConfig(
+            singleUserMonthlyFee = 199.0,
+            multiUserMonthlyFee = 499.0,
+            multiUserIncludedSeats = 5,
+            extraUserMonthlyFee = 99.0,
+            freeTrialDays = 3,
+            billingCycleDays = 30,
+            phonePePayeeUpiId = "khatabill@ybl",
+            phonePePayeeName = "KhataBill Billing",
+        )
+
+        // Single user fee
+        assertEquals(
+            199.0,
+            com.example.util.SubscriptionCalculator.calculateMonthlyFee(
+                com.example.model.AccountMode.SINGLE_USER,
+                teamMemberCount = 0,
+                config = cfg,
+            ),
+            0.01,
+        )
+
+        // Multi-user within included 5 seats (owner + 4 staff = 5 seats -> ₹499)
+        assertEquals(
+            499.0,
+            com.example.util.SubscriptionCalculator.calculateMonthlyFee(
+                com.example.model.AccountMode.MULTI_USER,
+                teamMemberCount = 4,
+                config = cfg,
+            ),
+            0.01,
+        )
+
+        // Multi-user with 2 extra seats (owner + 6 staff = 7 seats -> ₹499 + 2*₹99 = ₹697)
+        assertEquals(
+            697.0,
+            com.example.util.SubscriptionCalculator.calculateMonthlyFee(
+                com.example.model.AccountMode.MULTI_USER,
+                teamMemberCount = 6,
+                config = cfg,
+            ),
+            0.01,
+        )
+
+        // 3-day free trial active snapshot
+        val now = 1_700_000_000_000L
+        val trialEnd = now + 3L * com.example.util.SubscriptionCalculator.MILLIS_PER_DAY
+        val trialProfile = BusinessProfile(
+            accountMode = com.example.model.AccountMode.SINGLE_USER.name,
+            subscriptionStatus = com.example.model.SubscriptionStatus.TRIAL.name,
+            trialStartMillis = now,
+            trialEndMillis = trialEnd,
+        )
+        val trialSnap = com.example.util.SubscriptionCalculator.resolveSnapshot(
+            profile = trialProfile,
+            config = cfg,
+            teamMemberCount = 0,
+            nowMillis = now + 1_000L,
+        )
+        assertEquals(com.example.model.SubscriptionStatus.TRIAL, trialSnap.effectiveStatus)
+        assertEquals(2, trialSnap.trialDaysRemaining)
+        assertEquals(23, trialSnap.trialHoursRemaining)
+
+        // Expired trial snapshot
+        val expiredSnap = com.example.util.SubscriptionCalculator.resolveSnapshot(
+            profile = trialProfile,
+            config = cfg,
+            teamMemberCount = 0,
+            nowMillis = trialEnd + 60_000L,
+        )
+        assertEquals(com.example.model.SubscriptionStatus.EXPIRED, expiredSnap.effectiveStatus)
+        assertEquals(0, expiredSnap.trialDaysRemaining)
+
+        // URL, UPI & Admin validation
+        assertTrue(com.example.util.SubscriptionCalculator.isValidHttpsUrl("https://phon.pe/autopay-demo"))
+        assertFalse(com.example.util.SubscriptionCalculator.isValidHttpsUrl("http://insecure.example.com"))
+        assertFalse(com.example.util.SubscriptionCalculator.isValidHttpsUrl("javascript:alert(1)"))
+        assertTrue(com.example.util.SubscriptionCalculator.isValidUpiId("khatabill@ybl"))
+        assertFalse(com.example.util.SubscriptionCalculator.isValidUpiId("not-a-upi"))
+        assertTrue(com.example.util.SubscriptionCalculator.isAppAdminEmail("gurjarrajesh490@gmail.com"))
+        assertFalse(com.example.util.SubscriptionCalculator.isAppAdminEmail("other@gmail.com"))
+    }
+
+    @Test
+    fun `google play billing catalog maps exact 10 product IDs, INR prices, 10 percent yearly discount, and test mode`() {
+        val monthly = com.example.billing.SubscriptionCatalog.buildPlansForCycle(com.example.billing.BillingCycle.MONTHLY)
+        val yearly = com.example.billing.SubscriptionCatalog.buildPlansForCycle(com.example.billing.BillingCycle.YEARLY)
+
+        assertEquals(5, monthly.size)
+        assertEquals(5, yearly.size)
+
+        // Exact Monthly product IDs & INR pricing (1, 2, 3, 4=₹90, 5=₹100)
+        assertEquals(
+            listOf("user_1_monthly", "user_2_monthly", "user_3_monthly", "user_4_monthly", "user_5_monthly"),
+            monthly.map { it.productId },
+        )
+        assertEquals(listOf(30, 50, 70, 90, 100), monthly.map { it.priceInr })
+        assertEquals(listOf("₹30", "₹50", "₹70", "₹90", "₹100"), monthly.map { it.formattedPrice })
+
+        // Exact Yearly product IDs, 10% discounted INR pricing & original yearly prices
+        assertEquals(
+            listOf("user_1_yearly", "user_2_yearly", "user_3_yearly", "user_4_yearly", "user_5_yearly"),
+            yearly.map { it.productId },
+        )
+        assertEquals(listOf(324, 540, 756, 972, 1080), yearly.map { it.priceInr })
+        assertEquals(listOf(360, 600, 840, 1080, 1200), yearly.map { it.originalYearlyPriceInr })
+        assertEquals(listOf(36, 60, 84, 108, 120), yearly.map { it.savingsInr })
+        assertEquals("₹972", yearly[3].formattedPrice)
+        assertEquals("₹1,080", yearly[3].formattedOriginalPrice)
+        assertEquals("₹1,080", yearly[4].formattedPrice)
+        assertEquals("₹1,200", yearly[4].formattedOriginalPrice)
+
+        // Test Mode simulation & reset to Free via PlayBillingService
+        val billing = com.example.billing.PlayBillingService(null)
+        assertFalse(billing.getActiveEntitlement().isPaidPlan)
+        assertEquals(1, billing.getActiveEntitlement().userLimit)
+
+        val sim = billing.simulateTestSubscription(
+            com.example.billing.UserTier.USERS_4,
+            com.example.billing.BillingCycle.MONTHLY,
+        )
+        assertTrue(sim.isPaidPlan)
+        assertEquals(4, sim.userLimit)
+        assertEquals("user_4_monthly", sim.productId)
+        assertEquals(com.example.billing.EntitlementSource.TEST_MODE, sim.source)
+
+        val reset = billing.resetToFreePlan()
+        assertFalse(reset.isPaidPlan)
+        assertEquals(1, reset.userLimit)
+        assertEquals(com.example.billing.EntitlementSource.FREE, reset.source)
+    }
+
+    @Test
+    fun `business profile quick completion, Indian mobile formatting, and admin subscription settings work cleanly`() {
+        assertEquals("9772123800", com.example.model.IndianMobileHelper.extractTenDigits("+91 97721-23800"))
+        assertEquals("9772123800", com.example.model.IndianMobileHelper.extractTenDigits("09772123800"))
+        assertEquals("9772123800", com.example.model.IndianMobileHelper.extractTenDigits("919772123800"))
+        assertTrue(com.example.model.IndianMobileHelper.isValidTenDigitIndianMobile("+91 9772123800"))
+        assertFalse(com.example.model.IndianMobileHelper.isValidTenDigitIndianMobile("12345"))
+        assertEquals("+91 9772123800", com.example.model.IndianMobileHelper.formatPlus91("9772123800"))
+
+        val incomplete = BusinessProfile(companyName = "My Business", mobile = "")
+        assertTrue(incomplete.needsQuickProfileCompletion())
+
+        val missingMobile = BusinessProfile(firmName = "Shree Balaji Transport", mobileNumber = "")
+        assertTrue(missingMobile.needsQuickProfileCompletion())
+
+        val complete = BusinessProfile(firmName = "Shree Balaji Transport", mobileNumber = "+91 9772123800")
+        assertFalse(complete.needsQuickProfileCompletion())
+        assertEquals("Shree Balaji Transport", complete.effectiveFirmName())
+        assertEquals("+91 9772123800", complete.effectiveMobileNumber())
+
+        val adminSettings = com.example.model.AppSubscriptionSettings(
+            offerBannerEnabled = true,
+            offerTitle = "Festive Sale",
+            discountBadgeText = "Extra 15% Off",
+            activeOfferMode = com.example.model.OFFER_MODE_STANDARD,
+            planOfferModes = mapOf("user_4_monthly" to com.example.model.OFFER_MODE_OFFER),
+            tier1Enabled = true,
+            tier2Enabled = true,
+            tier3Enabled = false,
+            tier4Enabled = true,
+            tier5Enabled = true,
+        )
+        assertTrue(adminSettings.offerBannerEnabled)
+        assertEquals(com.example.model.OFFER_MODE_OFFER, adminSettings.offerModeForProduct("user_4_monthly"))
+        assertEquals(com.example.model.OFFER_MODE_STANDARD, adminSettings.offerModeForProduct("user_1_monthly"))
+        assertTrue(adminSettings.isTierEnabled(com.example.billing.UserTier.USERS_4))
+        assertFalse(adminSettings.isTierEnabled(com.example.billing.UserTier.USERS_3))
+    }
 }
+

@@ -385,3 +385,387 @@ test("ShippingAddresses and Vehicles: owner CRUD succeeds; cross-user and unauth
   await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("vehicles").doc("veh_1").delete());
 });
 
+test("SubscriptionPlanConfig: only verified App Admin can update fees & PhonePe setup; regular users can read only", async () => {
+  const adminDb = testEnv.authenticatedContext("admin_uid_01", {
+    email: "gurjarrajesh490@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const ts = nowPast(2000);
+
+  const validConfig = {
+    singleUserMonthlyFee: 199,
+    multiUserMonthlyFee: 499,
+    extraUserMonthlyFee: 99,
+    multiUserIncludedSeats: 5,
+    freeTrialDays: 3,
+    billingCycleDays: 30,
+    paymentModeLabel: "PhonePe AutoPay (Monthly)",
+    phonePePayeeUpiId: "khatabill@ybl",
+    phonePePayeeName: "KhataBill",
+    phonePeMandateUrl: "https://mercury.phonepe.com/transact/autopay",
+    supportMobile: "9772123800",
+    updatedAt: ts,
+  };
+
+  // Non-admin cannot write global fees
+  await assertFails(aliceDb.collection("app_settings").doc("subscription_config").set(validConfig));
+  // Unauthenticated cannot read
+  await assertFails(unauthDb.collection("app_settings").doc("subscription_config").get());
+
+  // Non-HTTPS mandate URL rejected even for admin
+  await assertFails(
+    adminDb.collection("app_settings").doc("subscription_config").set({
+      ...validConfig,
+      phonePeMandateUrl: "javascript:alert(1)",
+    })
+  );
+
+  // Admin write succeeds, regular authenticated user read succeeds
+  await assertSucceeds(adminDb.collection("app_settings").doc("subscription_config").set(validConfig));
+  await assertSucceeds(aliceDb.collection("app_settings").doc("subscription_config").get());
+});
+
+test("Multi-user team access & workspace_links: invited verified member can access workspace; strangers blocked", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+  const staffDb = testEnv.authenticatedContext("staff_uid_01", {
+    email: "staff.billing@example.com",
+    email_verified: true,
+  }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, {
+    email: "bob@example.com",
+    email_verified: true,
+  }).firestore();
+  const created = nowPast(10000);
+
+  // Owner creates profile with staff email in memberEmails
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      companyName: "SHREE BALAJI TRANSPORT",
+      state: "Rajasthan",
+      nextInvoiceNumber: 1001,
+      accountMode: "MULTI_USER",
+      subscriptionStatus: "TRIAL",
+      trialStartMillis: Date.now() - 10000,
+      trialEndMillis: Date.now() + 3 * 86400000,
+      memberEmails: ["staff.billing@example.com"],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Owner adds team member + workspace link
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("team_members").doc("mem_1").set({
+      userId: ALICE_UID,
+      name: "Ramesh Accountant",
+      email: "staff.billing@example.com",
+      mobile: "9876543210",
+      role: "BILLING_STAFF",
+      active: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("workspace_links").doc("link_alice_staff").set({
+      ownerUid: ALICE_UID,
+      ownerCompanyName: "SHREE BALAJI TRANSPORT",
+      ownerEmail: "alice@example.com",
+      memberEmail: "staff.billing@example.com",
+      memberName: "Ramesh Accountant",
+      role: "BILLING_STAFF",
+      active: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Staff can discover shared workspace via scoped query and read/create parties
+  await assertSucceeds(
+    staffDb.collection("workspace_links").where("memberEmail", "==", "staff.billing@example.com").get()
+  );
+  await assertSucceeds(staffDb.collection("users").doc(ALICE_UID).get());
+  await assertSucceeds(
+    staffDb.collection("users").doc(ALICE_UID).collection("parties").doc("party_staff_1").set({
+      userId: ALICE_UID,
+      name: "New Client By Staff",
+      partyType: "BUYER",
+      state: "Rajasthan",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Staff CANNOT edit owner's business profile companyName or add team members
+  await assertFails(
+    staffDb.collection("users").doc(ALICE_UID).update({
+      companyName: "Hijacked By Staff",
+      updatedAt: nowPast(1000),
+    })
+  );
+  await assertFails(
+    staffDb.collection("users").doc(ALICE_UID).collection("team_members").doc("mem_evil").set({
+      userId: ALICE_UID,
+      name: "Evil",
+      email: "evil@example.com",
+      role: "MANAGER",
+      active: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Uninvited Bob is blocked from workspace and workspace_links
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("parties").get());
+  await assertFails(bobDb.collection("workspace_links").doc("link_alice_staff").get());
+});
+
+test("Subscription anti-tamper & PhonePe mandate approvals: users cannot self-activate; admin approves monthly cycle", async () => {
+  const adminDb = testEnv.authenticatedContext("admin_uid_01", {
+    email: "gurjarrajesh490@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, {
+    email: "bob@example.com",
+    email_verified: true,
+  }).firestore();
+  const created = nowPast(10000);
+  const trialStart = Date.now() - 86400000;
+  const trialEnd = trialStart + 3 * 86400000;
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      companyName: "Alice Traders",
+      state: "Rajasthan",
+      nextInvoiceNumber: 1001,
+      accountMode: "SINGLE_USER",
+      subscriptionStatus: "TRIAL",
+      trialStartMillis: trialStart,
+      trialEndMillis: trialEnd,
+      subscriptionExpiresMillis: 0,
+      autoPayEnabled: false,
+      paymentMode: "PHONEPE_AUTOPAY",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Alice CANNOT self-activate ACTIVE or extend her own trialEndMillis
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      subscriptionStatus: "ACTIVE",
+      updatedAt: nowPast(1000),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      trialEndMillis: trialEnd + 30 * 86400000,
+      updatedAt: nowPast(1000),
+    })
+  );
+
+  // Alice submits a PENDING PhonePe mandate request
+  await assertSucceeds(
+    aliceDb.collection("subscription_requests").doc("req_1").set({
+      userId: ALICE_UID,
+      userEmail: "alice@example.com",
+      companyName: "Alice Traders",
+      accountMode: "SINGLE_USER",
+      teamUserCount: 1,
+      monthlyAmount: 199,
+      paymentMode: "PHONEPE_AUTOPAY",
+      phonePeUpiId: "alice@ybl",
+      mandateReferenceId: "UTR1234567890",
+      status: "PENDING",
+      billingCycleDays: 30,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Bob cannot view Alice's mandate request, and Alice cannot self-approve it
+  await assertFails(bobDb.collection("subscription_requests").doc("req_1").get());
+  await assertFails(
+    aliceDb.collection("subscription_requests").doc("req_1").update({
+      status: "APPROVED",
+      updatedAt: nowPast(500),
+    })
+  );
+
+  // Admin approves request and activates Alice's 30-day monthly cycle
+  await assertSucceeds(
+    adminDb.collection("subscription_requests").doc("req_1").update({
+      status: "APPROVED",
+      updatedAt: nowPast(500),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("users").doc(ALICE_UID).update({
+      subscriptionStatus: "ACTIVE",
+      subscriptionExpiresMillis: Date.now() + 30 * 86400000,
+      autoPayEnabled: true,
+      mandateReferenceId: "UTR1234567890",
+      accountMode: "SINGLE_USER",
+      updatedAt: nowPast(500),
+    })
+  );
+});
+
+test("app_config/subscription_settings: ONLY gurjarrajesh490@gmail.com can write; all signed-in users can read", async () => {
+  const adminDb = testEnv.authenticatedContext("admin_uid_01", {
+    email: "gurjarrajesh490@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const unverifiedAdminDb = testEnv.authenticatedContext("admin_unverified_01", {
+    email: "gurjarrajesh490@gmail.com",
+    email_verified: false,
+  }).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const ts = nowPast(2000);
+
+  const validSettings = {
+    offerBannerEnabled: true,
+    offerTitle: "Diwali Dhamaka Sale",
+    discountBadgeText: "Special Offer - Extra 15% Off",
+    offerExpiryDate: "31/12/2026",
+    activeOfferMode: "offer",
+    activeOfferId: "offer",
+    planOfferModes: {
+      user_1_monthly: "standard",
+      user_2_monthly: "offer",
+      user_4_monthly: "offer",
+      user_5_yearly: "offer",
+    },
+    tier1Enabled: true,
+    tier2Enabled: true,
+    tier3Enabled: true,
+    tier4Enabled: true,
+    tier5Enabled: true,
+    updatedAt: ts,
+  };
+
+  // Unauthenticated cannot read or write
+  await assertFails(unauthDb.collection("app_config").doc("subscription_settings").get());
+  await assertFails(unauthDb.collection("app_config").doc("subscription_settings").set(validSettings));
+
+  // Regular user & unverified admin cannot write
+  await assertFails(aliceDb.collection("app_config").doc("subscription_settings").set(validSettings));
+  await assertFails(unverifiedAdminDb.collection("app_config").doc("subscription_settings").set(validSettings));
+
+  // Invalid activeOfferMode rejected even for verified admin
+  await assertFails(
+    adminDb.collection("app_config").doc("subscription_settings").set({
+      ...validSettings,
+      activeOfferMode: "hacked_mode",
+    })
+  );
+
+  // Verified Admin can create and update app_config/subscription_settings
+  await assertSucceeds(adminDb.collection("app_config").doc("subscription_settings").set(validSettings));
+  await assertSucceeds(
+    adminDb.collection("app_config").doc("subscription_settings").update({
+      offerBannerEnabled: false,
+      tier3Enabled: false,
+      updatedAt: nowPast(500),
+    })
+  );
+
+  // All signed-in users can read app_config/subscription_settings, but cannot list or delete
+  await assertSucceeds(aliceDb.collection("app_config").doc("subscription_settings").get());
+  await assertFails(aliceDb.collection("app_config").get());
+  await assertFails(adminDb.collection("app_config").doc("subscription_settings").delete());
+});
+
+test("Users Directory & Firm Details Sync: ONLY Admin can list users; owners sync firmName, mobileNumber, currentPlan & planStatus", async () => {
+  const adminDb = testEnv.authenticatedContext("admin_uid_01", {
+    email: "gurjarrajesh490@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, {
+    email: "bob@example.com",
+    email_verified: true,
+  }).firestore();
+  const created = nowPast(10000);
+
+  // Alice creates her synced profile with firmName, +91 mobileNumber, currentPlan, planStatus, lastActive
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      uid: ALICE_UID,
+      email: "alice@example.com",
+      displayName: "Alice Sharma",
+      companyName: "Sharma Stone Suppliers",
+      firmName: "Sharma Stone Suppliers",
+      mobile: "9876543210",
+      mobileNumber: "+91 9876543210",
+      state: "Rajasthan",
+      nextInvoiceNumber: 1001,
+      currentPlan: "user_2_monthly",
+      planStatus: "active",
+      createdAt: created,
+      updatedAt: created,
+      lastActive: created,
+    })
+  );
+
+  // Alice updates firmName & plan via quick profile / billing sync (4 Users plan)
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      firmName: "Sharma Grit & Transport",
+      companyName: "Sharma Grit & Transport",
+      mobileNumber: "+91 9829012345",
+      currentPlan: "user_4_monthly",
+      planStatus: "active",
+      lastActive: nowPast(1000),
+      updatedAt: nowPast(1000),
+    })
+  );
+
+  // Reject invalid currentPlan or planStatus enum
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      currentPlan: "unlimited_free_hack",
+      updatedAt: nowPast(500),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      planStatus: "super_vip",
+      updatedAt: nowPast(500),
+    })
+  );
+
+  // Regular users CANNOT list all users (PII protection)
+  await assertFails(aliceDb.collection("users").get());
+  await assertFails(bobDb.collection("users").get());
+
+  // Verified Admin CAN list users directory & get any user profile
+  await assertSucceeds(adminDb.collection("users").get());
+  await assertSucceeds(adminDb.collection("users").doc(ALICE_UID).get());
+});
+
+
+

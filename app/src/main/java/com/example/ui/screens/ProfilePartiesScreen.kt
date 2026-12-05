@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,26 +29,32 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -59,9 +66,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -73,10 +77,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -86,13 +91,36 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.billing.BillingConnectionStatus
+import com.example.billing.BillingCycle
+import com.example.billing.SubscriptionCatalog
+import com.example.billing.SubscriptionEntitlement
+import com.example.billing.SubscriptionPlanOption
+import com.example.billing.UserTier
+import com.example.model.AppSubscriptionSettings
 import com.example.model.BusinessProfile
 import com.example.model.InvoiceTemplate
 import com.example.model.Party
 import com.example.model.PartyType
+import com.example.model.TeamMember
+import com.example.model.TeamRole
 import com.example.model.UiState
+import com.example.model.WorkspaceLink
+import com.example.ui.components.CompleteBusinessProfileCard
 import com.example.ui.components.GoogleProfileAvatar
+import com.example.ui.components.MultiUserSubscriptionSection
+import com.example.ui.components.StaffMultiUserManagementSection
+import com.example.ui.components.formatPlanExpirySummary
+import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
+
+private enum class SettingsSection(val title: String) {
+    MENU("Settings"),
+    PROFILE("Business Profile (व्यापार प्रोफ़ाइल)"),
+    PLAN("My Plan & Upgrade (मेरा प्लान)"),
+    STAFF("Multi-User Staff Login (स्टाफ)"),
+    PARTIES("Parties Directory (पार्टी लिस्ट)"),
+}
 
 @Composable
 fun ProfilePartiesScreen(
@@ -122,12 +150,41 @@ fun ProfilePartiesScreen(
     onScanSampleBillForProfile: suspend (Uri) -> Result<BusinessProfile> = {
         Result.failure(UnsupportedOperationException("Sample bill scan unavailable"))
     },
+    billingEntitlement: SubscriptionEntitlement = SubscriptionEntitlement(),
+    billingConnectionStatus: BillingConnectionStatus = BillingConnectionStatus.IDLE,
+    playBillingStatusMessage: String = "",
+    monthlyPlans: List<SubscriptionPlanOption> = SubscriptionCatalog.buildPlansForCycle(BillingCycle.MONTHLY),
+    yearlyPlans: List<SubscriptionPlanOption> = SubscriptionCatalog.buildPlansForCycle(BillingCycle.YEARLY),
+    openTestModeSignal: Int = 0,
+    teamMembers: List<TeamMember> = emptyList(),
+    sharedWorkspaces: List<WorkspaceLink> = emptyList(),
+    activeWorkspaceOwnerId: String = "",
+    signedInUserId: String = "",
+    isWorkspaceOwner: Boolean = true,
+    onSwitchWorkspace: (String) -> Unit = {},
+    onPurchasePlan: (SubscriptionPlanOption) -> Unit = {},
+    onRestorePurchases: () -> Unit = {},
+    onSimulateTestPlan: (UserTier, BillingCycle) -> Unit = { _, _ -> },
+    onResetToFreePlan: () -> Unit = {},
+    onAddTeamMember: (name: String, email: String, mobile: String, role: TeamRole) -> Unit = { _, _, _, _ -> },
+    onDeleteTeamMember: (TeamMember) -> Unit = {},
+    appSubscriptionSettings: AppSubscriptionSettings = AppSubscriptionSettings(),
+    isAppAdmin: Boolean = false,
+    onOpenAdminPanel: () -> Unit = {},
+    onCompleteQuickProfile: (firmName: String, mobileNumber: String) -> Unit = { _, _ -> },
+    onDeleteAccount: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var selectedTab by remember { mutableStateOf(0) } // 0 = Business Profile, 1 = Parties
+    var activeSection by remember { mutableStateOf(SettingsSection.MENU) }
+    var showPrivacyDialog by remember { mutableStateOf(false) }
+    var showDeleteAccountDialog by remember { mutableStateOf(false) }
     val currentProfile = (profileState as? UiState.Success)?.data
     val parties = (partiesState as? UiState.Success)?.data ?: emptyList()
+
+    if (activeSection != SettingsSection.MENU) {
+        BackHandler { activeSection = SettingsSection.MENU }
+    }
 
     var companyName by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
@@ -151,7 +208,7 @@ fun ProfilePartiesScreen(
 
     LaunchedEffect(currentProfile) {
         val syncKey = currentProfile?.let {
-            "${it.updatedAt?.seconds ?: 0}:${it.nextInvoiceNumber}:${it.companyName}:${it.city}:${it.jurisdiction}"
+            "${it.updatedAt?.seconds ?: 0}:${it.nextInvoiceNumber}:${it.companyName}:${it.city}:${it.jurisdiction}:${it.mobileNumber}"
         } ?: ""
         if (currentProfile != null && syncKey != lastSyncedKey) {
             companyName = currentProfile.companyName
@@ -160,7 +217,7 @@ fun ProfilePartiesScreen(
             state = currentProfile.state.ifBlank { "Rajasthan" }
             email = currentProfile.email
             gstin = currentProfile.gstin
-            mobile = currentProfile.mobile
+            mobile = currentProfile.mobile.ifBlank { currentProfile.mobileNumber }
             bankName = currentProfile.bankName
             accountNo = currentProfile.accountNo
             ifscCode = currentProfile.ifscCode
@@ -221,7 +278,7 @@ fun ProfilePartiesScreen(
                         if (extracted.ifscCode.isNotBlank()) ifscCode = extracted.ifscCode
                         if (extracted.panNo.isNotBlank()) panNo = extracted.panNo
                         if (extracted.jurisdiction.isNotBlank()) jurisdiction = extracted.jurisdiction
-                        sampleBillStatusMessage = "✨ Business & Bank details auto-filled from your sample bill! Review below and tap Save Business Profile."
+                        sampleBillStatusMessage = "Business & Bank details auto-filled from your sample bill! Review below and tap Save Business Profile."
                     }.onFailure { err ->
                         sampleBillStatusMessage = err.localizedMessage ?: "Could not read Seller details from this photo."
                     }
@@ -234,733 +291,826 @@ fun ProfilePartiesScreen(
     var editingParty by remember { mutableStateOf<Party?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
+        if (activeSection != SettingsSection.MENU) {
+            // Sub-section Back Header
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 1.dp,
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    if (isCloudSignedIn) {
-                        GoogleProfileAvatar(
-                            photoUrl = userPhotoUrl,
-                            displayName = userDisplayName,
-                            email = userEmail,
-                            size = 46.dp,
-                            borderColor = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.testTag("settings_google_avatar"),
+                    IconButton(
+                        onClick = { activeSection = SettingsSection.MENU },
+                        modifier = Modifier.testTag("settings_sub_back_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back to Settings",
                         )
                     }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (isCloudSignedIn && userDisplayName.isNotBlank()) {
-                                userDisplayName
-                            } else {
-                                "Settings & Parties"
-                            },
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (isCloudSignedIn && userEmail.isNotBlank()) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.VerifiedUser,
-                                    contentDescription = "Signed in with Google",
-                                    tint = MaterialTheme.colorScheme.tertiary,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Text(
-                                    text = userEmail,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        } else {
-                            Text(
-                                text = stringResource(R.string.offline_mode_badge),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.tertiary,
-                            )
-                        }
-                    }
-                }
-                if (isCloudSignedIn) {
-                    OutlinedButton(
-                        onClick = onSignOut,
-                        modifier = Modifier.testTag("sign_out_button"),
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Sign out or switch Google account", modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Sign Out")
-                    }
-                } else {
-                    Button(
-                        onClick = onSignInWithGoogle,
-                        enabled = !isSigningIn,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.testTag("settings_google_login_button"),
-                    ) {
-                        if (isSigningIn) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                strokeWidth = 2.dp,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Signing in...")
-                        } else {
-                            Icon(Icons.Filled.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.action_login_with_google))
-                        }
-                    }
+                    Text(
+                        text = activeSection.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
-
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                SegmentedButton(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    shape = SegmentedButtonDefaults.itemShape(0, 2),
-                    icon = { Icon(Icons.Filled.Business, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    modifier = Modifier.testTag("profile_tab_company"),
-                ) {
-                    Text("Company Profile")
-                }
-                SegmentedButton(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    shape = SegmentedButtonDefaults.itemShape(1, 2),
-                    icon = { Icon(Icons.Filled.People, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    modifier = Modifier.testTag("profile_tab_parties"),
-                ) {
-                    Text("Parties (${parties.size})")
-                }
-            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
         }
 
-        if (selectedTab == 0) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 16.dp, end = 16.dp, bottom = 96.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                // SECTION A — Cloud/Offline Backup & Restore
-                Text(
-                    text = stringResource(R.string.settings_section_a_title),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("settings_backup_restore_card"),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.backup_section_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            text = stringResource(R.string.backup_section_subtitle),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (isCloudSignedIn) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.VerifiedUser,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.tertiary,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.cloud_sync_active_badge),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            FilledTonalButton(
-                                onClick = onBackupData,
-                                enabled = !busy,
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("settings_backup_data_button"),
-                            ) {
-                                Icon(Icons.Filled.Backup, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = stringResource(R.string.action_backup_data),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = onRestoreBackup,
-                                enabled = !busy,
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("settings_restore_backup_button"),
-                            ) {
-                                Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = stringResource(R.string.action_restore_backup),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        if (isCloudSignedIn) {
-                            OutlinedButton(
-                                onClick = onSyncLocalToCloud,
-                                enabled = !busy,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("settings_sync_local_to_cloud_button"),
-                            ) {
-                                Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.action_sync_local_to_cloud))
-                            }
-                        }
-                    }
+        when (activeSection) {
+            SettingsSection.MENU -> {
+                val planExpirySummary = remember(billingEntitlement, currentProfile) {
+                    formatPlanExpirySummary(billingEntitlement, currentProfile)
                 }
+                val seatsUsed = 1 + teamMembers.count { it.active }
+                val seatLimit = billingEntitlement.userLimit.coerceAtLeast(1)
 
-                // Refer & Share KhataBill Card
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-                    ),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("settings_refer_app_card"),
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .padding(bottom = 84.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    // Compact Account Header Card
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.CardGiftcard,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text(
-                                text = stringResource(R.string.refer_app_title),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                        Text(
-                            text = stringResource(R.string.refer_app_subtitle),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Button(
-                            onClick = onReferApp,
-                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("settings_refer_app_button"),
-                        ) {
-                            Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.refer_card_button))
-                        }
-                    }
-                }
-
-                // SECTION B — AI Smart Scan Settings & Quick Trigger + Bulk Tools
-                Text(
-                    text = stringResource(R.string.settings_section_b_title),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("settings_ai_scan_card"),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                                .padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.ai_scan_toggle_title),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                                Text(
-                                    text = stringResource(R.string.ai_scan_toggle_subtitle),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Switch(
-                                checked = aiSmartScanEnabled,
-                                onCheckedChange = onToggleAiSmartScan,
-                                modifier = Modifier.testTag("settings_ai_scan_toggle"),
+                            GoogleProfileAvatar(
+                                photoUrl = userPhotoUrl,
+                                displayName = userDisplayName,
+                                email = userEmail,
+                                size = 50.dp,
+                                borderColor = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.testTag("settings_google_avatar"),
                             )
-                        }
-
-                        Button(
-                            onClick = onQuickTriggerAiScan,
-                            enabled = !busy,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("settings_ai_quick_trigger_button"),
-                        ) {
-                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(R.string.ai_scan_button_label),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-
-                        HorizontalDivider()
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = onOpenBulkPdfExport,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("settings_quick_bulk_pdf_button"),
-                            ) {
-                                Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Bulk PDF", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            OutlinedButton(
-                                onClick = onOpenBulkUpload,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("settings_quick_bulk_upload_button"),
-                            ) {
-                                Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Bulk Import", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-
-                // SECTION C — Invoice Appearance & Business Profile
-                Text(
-                    text = stringResource(R.string.settings_section_c_title),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-
-                // GST Invoice Template Card
-                val activeTemplate = InvoiceTemplate.fromRaw(currentProfile?.invoiceTemplate)
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("settings_invoice_template_card"),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Palette,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp),
-                                )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = stringResource(R.string.settings_template_card_title),
-                                    style = MaterialTheme.typography.titleSmall,
+                                    text = currentProfile?.effectiveFirmName()?.takeIf { it.isNotBlank() }
+                                        ?: userDisplayName.ifBlank { "Settings" },
+                                    style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                            }
-                            Text(
-                                text = "${activeTemplate.displayName} • ${activeTemplate.tagline}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        FilledTonalButton(
-                            onClick = onOpenTemplates,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.height(48.dp).testTag("settings_change_template_button"),
-                        ) {
-                            Text(stringResource(R.string.settings_template_change_button))
-                        }
-                    }
-                }
-
-                // Logo & Signature Card
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Company Logo & Authorised Signature", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                decodeBitmapPreview(logoBase64)?.let { bmp ->
-                                    Image(bmp, contentDescription = "Company logo", contentScale = ContentScale.Fit, modifier = Modifier.size(64.dp))
+                                if (userEmail.isNotBlank()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.VerifiedUser,
+                                            contentDescription = "Signed in with Google",
+                                            tint = MaterialTheme.colorScheme.tertiary,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = userEmail,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
-                                OutlinedButton(
-                                    onClick = {
-                                        logoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Pick Logo")
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                decodeBitmapPreview(signatureBase64)?.let { bmp ->
-                                    Image(bmp, contentDescription = "Authorised signature", contentScale = ContentScale.Fit, modifier = Modifier.height(64.dp).fillMaxWidth())
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        signaturePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Icon(Icons.Filled.Draw, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Signature")
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Seller Details Card
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Seller / Firm Details (Printed on Tax Invoice)", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                        FilledTonalButton(
-                            onClick = {
-                                sampleBillProfilePicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                                )
-                            },
-                            enabled = !busy && !isScanningSampleBill,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("settings_autofill_profile_button"),
-                        ) {
-                            if (isScanningSampleBill) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("Reading Seller & Bank Details...")
-                            } else {
-                                Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = stringResource(R.string.settings_autofill_profile_button),
+                                    text = "${billingEntitlement.statusTitle} • Backup & Restore is on Home",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
-                        if (sampleBillStatusMessage != null) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    text = sampleBillStatusMessage!!,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(10.dp),
-                                )
-                            }
-                        } else {
-                            Text(
-                                text = stringResource(R.string.settings_autofill_profile_hint),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        OutlinedTextField(companyName, { companyName = it }, label = { Text("Company Name *") }, placeholder = { Text("e.g., SHREE BALAJI TRANSPORT COMPANY") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("profile_company_name"))
-                        OutlinedTextField(address, { address = it }, label = { Text("Address") }, modifier = Modifier.fillMaxWidth())
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(city, { city = it }, label = { Text("City") }, singleLine = true, modifier = Modifier.weight(1f))
-                            OutlinedTextField(state, { state = it }, label = { Text("State *") }, singleLine = true, modifier = Modifier.weight(1f))
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(gstin, { gstin = it.uppercase() }, label = { Text("GSTIN") }, singleLine = true, modifier = Modifier.weight(1f))
-                            OutlinedTextField(mobile, { mobile = it }, label = { Text("Mobile") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), singleLine = true, modifier = Modifier.weight(1f))
-                        }
-                        OutlinedTextField(email, { email = it }, label = { Text("Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     }
-                }
 
-                // Bank & PAN Card
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Bank, PAN & Invoice Numbering", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                        OutlinedTextField(bankName, { bankName = it }, label = { Text("Our Bank & Branch") }, placeholder = { Text("ICICI BANK, KOTPUTLI") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(accountNo, { accountNo = it }, label = { Text("Account No.") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(ifscCode, { ifscCode = it.uppercase() }, label = { Text("IFSC Code") }, singleLine = true, modifier = Modifier.weight(1f))
-                            OutlinedTextField(panNo, { panNo = it.uppercase() }, label = { Text("PAN Card No.") }, singleLine = true, modifier = Modifier.weight(1f))
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(invoicePrefix, { invoicePrefix = it }, label = { Text("Invoice Prefix") }, singleLine = true, modifier = Modifier.weight(1f))
-                            OutlinedTextField(nextInvoiceText, { nextInvoiceText = it.filter { ch -> ch.isDigit() } }, label = { Text("Next Invoice #") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
-                        }
-                        OutlinedTextField(signatoryName, { signatoryName = it }, label = { Text("Signatory Label") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(
-                            value = jurisdiction,
-                            onValueChange = { jurisdiction = it },
-                            label = { Text("Jurisdiction City (Bill Footer)") },
-                            placeholder = { Text("e.g., Kotputli, Jaipur, Delhi (blank = auto from City)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("profile_jurisdiction_input"),
+                    // Quick Business Profile Completion Card if Firm Name or Mobile missing
+                    if (isCloudSignedIn && isWorkspaceOwner && (currentProfile == null || currentProfile.needsQuickProfileCompletion())) {
+                        CompleteBusinessProfileCard(
+                            initialFirmName = currentProfile?.effectiveFirmName().orEmpty(),
+                            initialMobileNumber = currentProfile?.effectiveMobileNumber().orEmpty(),
+                            busy = busy,
+                            onSave = onCompleteQuickProfile,
                         )
-                        Text(
-                            text = "Bill Footer Preview: ${
-                                com.example.util.IndianGstCalculator.formatJurisdictionFooter(
-                                    BusinessProfile(
-                                        city = city,
-                                        state = state,
-                                        gstin = gstin,
-                                        jurisdiction = jurisdiction,
-                                    ),
-                                )
-                            }",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        OutlinedTextField(declaration, { declaration = it }, label = { Text("Invoice Declaration") }, minLines = 2, modifier = Modifier.fillMaxWidth())
                     }
-                }
 
-                Button(
-                    onClick = {
-                        val existingName = currentProfile?.companyName?.trim().orEmpty()
-                        val resolvedCompanyName = companyName.trim().ifBlank {
-                            existingName.ifBlank { "My Business" }
-                        }
-                        onSaveProfile(
-                            (currentProfile ?: BusinessProfile()).copy(
-                                companyName = resolvedCompanyName,
-                                address = address.trim(),
-                                city = city.trim(),
-                                state = state.trim().ifBlank { "Rajasthan" },
-                                email = email.trim(),
-                                gstin = gstin.trim().uppercase(),
-                                mobile = mobile.trim(),
-                                bankName = bankName.trim(),
-                                accountNo = accountNo.trim(),
-                                ifscCode = ifscCode.trim().uppercase(),
-                                panNo = panNo.trim().uppercase(),
-                                declaration = declaration.trim().ifBlank { BusinessProfile.DEFAULT_DECLARATION },
-                                jurisdiction = jurisdiction.trim(),
-                                signatoryName = signatoryName.trim().ifBlank { "Authorised Signatory" },
-                                invoicePrefix = invoicePrefix.trim(),
-                                nextInvoiceNumber = nextInvoiceText.toLongOrNull()?.coerceAtLeast(1L) ?: 1001L,
-                                logoBase64 = logoBase64,
-                                signatureBase64 = signatureBase64,
-                            ),
-                        )
-                    },
-                    enabled = !busy,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().height(52.dp).testTag("save_profile_button"),
-                ) {
-                    Icon(Icons.Filled.Save, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (busy) "Saving..." else "Save Business Profile")
-                }
-            }
-        } else {
-            // Parties Directory
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                item {
-                    Button(
-                        onClick = {
-                            editingParty = null
-                            showPartyDialog = true
-                        },
-                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("add_party_button"),
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Add Buyer / Supplier Party")
-                    }
-                }
-
-                if (parties.isEmpty()) {
-                    item {
-                        Text(
-                            text = "Save regular buyers, consignees, and suppliers here for 1-tap auto-fill when creating Tax Invoices.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(12.dp),
-                        )
-                    }
-                } else {
-                    items(parties, key = { it.id }) { party ->
+                    // Quick Staff Shared Workspace Banner if invited by an owner
+                    if (isCloudSignedIn && sharedWorkspaces.isNotEmpty()) {
                         Card(
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                            ),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("settings_shared_workspace_banner"),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(14.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Text(party.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                        StatusChip(party.partyType, MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.SwapHoriz,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Shared Firm Workspace (${sharedWorkspaces.size})",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = sharedWorkspaces.first().ownerCompanyName.ifBlank { "Switch to Employer Business" },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        )
                                     }
-                                    if (party.gstin.isNotBlank()) {
-                                        Text("GSTIN: ${party.gstin}", style = MaterialTheme.typography.bodySmall)
+                                }
+                                FilledTonalButton(
+                                    onClick = { activeSection = SettingsSection.STAFF },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text("Switch")
+                                }
+                            }
+                        }
+                    }
+
+                    // 1. Business Profile Tab
+                    SettingsMenuTile(
+                        icon = Icons.Filled.Business,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        iconBg = MaterialTheme.colorScheme.primaryContainer,
+                        title = "Business Profile (व्यापार प्रोफ़ाइल)",
+                        subtitle = currentProfile?.effectiveFirmName()?.takeIf { it.isNotBlank() }?.let {
+                            "$it • GSTIN, Bank, Logo, Signature & Templates"
+                        } ?: "Edit Firm Name, GSTIN, Address, Bank, Jurisdiction & Templates",
+                        onClick = { activeSection = SettingsSection.PROFILE },
+                        testTag = "settings_tab_profile",
+                    )
+
+                    // 2. Plan Tab (Active Plan, Expiry Date & Upgrade)
+                    SettingsMenuTile(
+                        icon = Icons.Filled.WorkspacePremium,
+                        iconTint = MaterialTheme.colorScheme.tertiary,
+                        iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                        title = "My Plan & Upgrade (मेरा प्लान)",
+                        subtitle = "${billingEntitlement.statusTitle} • $planExpirySummary",
+                        onClick = { activeSection = SettingsSection.PLAN },
+                        testTag = "settings_tab_plan",
+                    )
+
+                    // 3. Multi-User Staff Gmail Tab
+                    SettingsMenuTile(
+                        icon = Icons.Filled.Group,
+                        iconTint = MaterialTheme.colorScheme.secondary,
+                        iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                        title = "Multi-User Staff Login (स्टाफ जोड़ें)",
+                        subtitle = "Seats: $seatsUsed/$seatLimit • Add staff Gmail ID so staff can login & bill",
+                        onClick = { activeSection = SettingsSection.STAFF },
+                        testTag = "settings_tab_staff",
+                    )
+
+                    // 4. Parties Directory Tab
+                    SettingsMenuTile(
+                        icon = Icons.Filled.People,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        iconBg = MaterialTheme.colorScheme.surfaceVariant,
+                        title = "Parties Directory (पार्टी लिस्ट)",
+                        subtitle = "${parties.size} saved Buyers & Suppliers",
+                        onClick = { activeSection = SettingsSection.PARTIES },
+                        testTag = "settings_tab_parties",
+                    )
+
+                    // 5. Refer Tab
+                    SettingsMenuTile(
+                        icon = Icons.Filled.CardGiftcard,
+                        iconTint = MaterialTheme.colorScheme.secondary,
+                        iconBg = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                        title = "Refer & Earn (ऐप रेफर करें)",
+                        subtitle = "Share KhataBill with friends & business owners",
+                        onClick = onReferApp,
+                        testTag = "settings_tab_refer",
+                    )
+
+                    // 6. Admin Panel Tab — STRICTLY ONLY for gurjarrajesh490@gmail.com
+                    if (isAppAdmin && isCloudSignedIn) {
+                        SettingsMenuTile(
+                            icon = Icons.Filled.AdminPanelSettings,
+                            iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                            title = "Admin Panel (एडमिन पैनल)",
+                            subtitle = "Users Directory, Live Offers & Play Billing Controls",
+                            onClick = onOpenAdminPanel,
+                            testTag = "settings_tab_admin",
+                        )
+                    }
+
+                    // 7. Privacy Policy & Data Safety
+                    SettingsMenuTile(
+                        icon = Icons.Filled.PrivacyTip,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        iconBg = MaterialTheme.colorScheme.surfaceVariant,
+                        title = "Privacy Policy (प्राइवेसी पॉलिसी)",
+                        subtitle = "How your GST bills, Google account & Play Billing data are protected",
+                        onClick = { showPrivacyDialog = true },
+                        testTag = "settings_tab_privacy",
+                    )
+
+                    // 8. Delete Account & Cloud Data (Google Play Policy requirement)
+                    SettingsMenuTile(
+                        icon = Icons.Filled.DeleteForever,
+                        iconTint = MaterialTheme.colorScheme.error,
+                        iconBg = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                        title = "Delete Account & Data (अकाउंट डिलीट करें)",
+                        subtitle = "Permanently remove your cloud profile, bills, parties & stock",
+                        onClick = { showDeleteAccountDialog = true },
+                        testTag = "settings_tab_delete_account",
+                    )
+
+                    Spacer(Modifier.height(6.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+
+                    // LAST ITEM: Log Out Button
+                    OutlinedButton(
+                        onClick = onSignOut,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error,
+                        ),
+                        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("sign_out_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Logout,
+                            contentDescription = "Log Out",
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Log Out (लॉग आउट)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+
+            SettingsSection.PLAN -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    MultiUserSubscriptionSection(
+                        entitlement = billingEntitlement,
+                        appSubscriptionSettings = appSubscriptionSettings,
+                        billingConnectionStatus = billingConnectionStatus,
+                        playStatusMessage = playBillingStatusMessage,
+                        monthlyPlans = monthlyPlans,
+                        yearlyPlans = yearlyPlans,
+                        teamMembers = teamMembers,
+                        sharedWorkspaces = sharedWorkspaces,
+                        activeWorkspaceOwnerId = activeWorkspaceOwnerId,
+                        signedInUserId = signedInUserId,
+                        isWorkspaceOwner = isWorkspaceOwner,
+                        isAppAdmin = isAppAdmin,
+                        isCloudSignedIn = isCloudSignedIn,
+                        busy = busy,
+                        openTestModeSignal = openTestModeSignal,
+                        onOpenAdminPanel = onOpenAdminPanel,
+                        onSwitchWorkspace = onSwitchWorkspace,
+                        onPurchasePlan = onPurchasePlan,
+                        onRestorePurchases = onRestorePurchases,
+                        onSimulateTestPlan = onSimulateTestPlan,
+                        onResetToFreePlan = onResetToFreePlan,
+                        onAddTeamMember = onAddTeamMember,
+                        onDeleteTeamMember = onDeleteTeamMember,
+                        profile = currentProfile,
+                        showAdminEntryCard = false,
+                        showTeamSection = true,
+                    )
+                }
+            }
+
+            SettingsSection.STAFF -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    StaffMultiUserManagementSection(
+                        entitlement = billingEntitlement,
+                        teamMembers = teamMembers,
+                        sharedWorkspaces = sharedWorkspaces,
+                        activeWorkspaceOwnerId = activeWorkspaceOwnerId,
+                        signedInUserId = signedInUserId,
+                        isWorkspaceOwner = isWorkspaceOwner,
+                        isCloudSignedIn = isCloudSignedIn,
+                        busy = busy,
+                        showWorkspaceSwitcher = true,
+                        onSwitchWorkspace = onSwitchWorkspace,
+                        onAddTeamMember = onAddTeamMember,
+                        onDeleteTeamMember = onDeleteTeamMember,
+                    )
+                    if (isWorkspaceOwner && billingEntitlement.userLimit <= 1) {
+                        Button(
+                            onClick = { activeSection = SettingsSection.PLAN },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("staff_upgrade_plan_button"),
+                        ) {
+                            Icon(Icons.Filled.WorkspacePremium, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Upgrade to Multi-User Plan (2–5 Users)")
+                        }
+                    }
+                }
+            }
+
+            SettingsSection.PROFILE -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    // Invoice Template Card
+                    val activeTemplate = InvoiceTemplate.fromRaw(currentProfile?.invoiceTemplate)
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("settings_invoice_template_card"),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Palette,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.settings_template_card_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                Text(
+                                    text = "${activeTemplate.displayName} • ${activeTemplate.tagline}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            FilledTonalButton(
+                                onClick = onOpenTemplates,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.height(48.dp).testTag("settings_change_template_button"),
+                            ) {
+                                Text(stringResource(R.string.settings_template_change_button))
+                            }
+                        }
+                    }
+
+                    // AI Smart Scan & Bulk Tools Card
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("settings_ai_scan_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.ai_scan_toggle_title),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
                                     }
                                     Text(
-                                        listOf(party.state, party.mobile).filter { it.isNotBlank() }.joinToString(" • "),
+                                        text = stringResource(R.string.ai_scan_toggle_subtitle),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
-                                Row {
-                                    IconButton(onClick = {
-                                        editingParty = party
-                                        showPartyDialog = true
-                                    }) {
-                                        Icon(Icons.Filled.Edit, contentDescription = "Edit party")
+                                Spacer(Modifier.width(8.dp))
+                                Switch(
+                                    checked = aiSmartScanEnabled,
+                                    onCheckedChange = onToggleAiSmartScan,
+                                    modifier = Modifier.testTag("settings_ai_scan_toggle"),
+                                )
+                            }
+
+                            Button(
+                                onClick = onQuickTriggerAiScan,
+                                enabled = !busy,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("settings_ai_quick_trigger_button"),
+                            ) {
+                                Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(R.string.ai_scan_button_label),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            HorizontalDivider()
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = onOpenBulkPdfExport,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("settings_quick_bulk_pdf_button"),
+                                ) {
+                                    Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Bulk PDF", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenBulkUpload,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("settings_quick_bulk_upload_button"),
+                                ) {
+                                    Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Bulk Import", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+
+                    // Logo & Signature Card
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Company Logo & Authorised Signature", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    decodeBitmapPreview(logoBase64)?.let { bmp ->
+                                        Image(bmp, contentDescription = "Company logo", contentScale = ContentScale.Fit, modifier = Modifier.size(64.dp))
                                     }
-                                    IconButton(onClick = { onDeleteParty(party.id) }) {
-                                        Icon(Icons.Filled.Delete, contentDescription = "Delete party", tint = MaterialTheme.colorScheme.error)
+                                    OutlinedButton(
+                                        onClick = {
+                                            logoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Pick Logo")
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    decodeBitmapPreview(signatureBase64)?.let { bmp ->
+                                        Image(bmp, contentDescription = "Authorised signature", contentScale = ContentScale.Fit, modifier = Modifier.height(64.dp).fillMaxWidth())
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            signaturePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Icon(Icons.Filled.Draw, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Signature")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Seller Details Card
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Seller / Firm Details (Printed on Tax Invoice)", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                            FilledTonalButton(
+                                onClick = {
+                                    sampleBillProfilePicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                    )
+                                },
+                                enabled = !busy && !isScanningSampleBill,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("settings_autofill_profile_button"),
+                            ) {
+                                if (isScanningSampleBill) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Reading Seller & Bank Details...")
+                                } else {
+                                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = stringResource(R.string.settings_autofill_profile_button),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (sampleBillStatusMessage != null) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = sampleBillStatusMessage!!,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(10.dp),
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = stringResource(R.string.settings_autofill_profile_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            OutlinedTextField(companyName, { companyName = it }, label = { Text("Company Name *") }, placeholder = { Text("e.g., SHREE BALAJI TRANSPORT COMPANY") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("profile_company_name"))
+                            OutlinedTextField(address, { address = it }, label = { Text("Address") }, modifier = Modifier.fillMaxWidth())
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(city, { city = it }, label = { Text("City") }, singleLine = true, modifier = Modifier.weight(1f))
+                                OutlinedTextField(state, { state = it }, label = { Text("State *") }, singleLine = true, modifier = Modifier.weight(1f))
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(gstin, { gstin = it.uppercase() }, label = { Text("GSTIN") }, singleLine = true, modifier = Modifier.weight(1f))
+                                OutlinedTextField(mobile, { mobile = it }, label = { Text("Mobile") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), singleLine = true, modifier = Modifier.weight(1f))
+                            }
+                            OutlinedTextField(email, { email = it }, label = { Text("Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+
+                    // Bank & PAN Card
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Bank, PAN & Invoice Numbering", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                            OutlinedTextField(bankName, { bankName = it }, label = { Text("Our Bank & Branch") }, placeholder = { Text("ICICI BANK, KOTPUTLI") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(accountNo, { accountNo = it }, label = { Text("Account No.") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(ifscCode, { ifscCode = it.uppercase() }, label = { Text("IFSC Code") }, singleLine = true, modifier = Modifier.weight(1f))
+                                OutlinedTextField(panNo, { panNo = it.uppercase() }, label = { Text("PAN Card No.") }, singleLine = true, modifier = Modifier.weight(1f))
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(invoicePrefix, { invoicePrefix = it }, label = { Text("Invoice Prefix") }, singleLine = true, modifier = Modifier.weight(1f))
+                                OutlinedTextField(nextInvoiceText, { nextInvoiceText = it.filter { ch -> ch.isDigit() } }, label = { Text("Next Invoice #") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                            }
+                            OutlinedTextField(signatoryName, { signatoryName = it }, label = { Text("Signatory Label") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(
+                                value = jurisdiction,
+                                onValueChange = { jurisdiction = it },
+                                label = { Text("Jurisdiction City (Bill Footer)") },
+                                placeholder = { Text("e.g., Kotputli, Jaipur, Delhi (blank = auto from City)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("profile_jurisdiction_input"),
+                            )
+                            Text(
+                                text = "Bill Footer Preview: ${
+                                    com.example.util.IndianGstCalculator.formatJurisdictionFooter(
+                                        BusinessProfile(
+                                            city = city,
+                                            state = state,
+                                            gstin = gstin,
+                                            jurisdiction = jurisdiction,
+                                        ),
+                                    )
+                                }",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedTextField(declaration, { declaration = it }, label = { Text("Invoice Declaration") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            val existingName = currentProfile?.companyName?.trim().orEmpty()
+                            val resolvedCompanyName = companyName.trim().ifBlank {
+                                existingName.ifBlank { "My Business" }
+                            }
+                            onSaveProfile(
+                                (currentProfile ?: BusinessProfile()).copy(
+                                    companyName = resolvedCompanyName,
+                                    firmName = resolvedCompanyName,
+                                    address = address.trim(),
+                                    city = city.trim(),
+                                    state = state.trim().ifBlank { "Rajasthan" },
+                                    email = email.trim(),
+                                    gstin = gstin.trim().uppercase(),
+                                    mobile = mobile.trim(),
+                                    mobileNumber = mobile.trim(),
+                                    bankName = bankName.trim(),
+                                    accountNo = accountNo.trim(),
+                                    ifscCode = ifscCode.trim().uppercase(),
+                                    panNo = panNo.trim().uppercase(),
+                                    declaration = declaration.trim().ifBlank { BusinessProfile.DEFAULT_DECLARATION },
+                                    jurisdiction = jurisdiction.trim(),
+                                    signatoryName = signatoryName.trim().ifBlank { "Authorised Signatory" },
+                                    invoicePrefix = invoicePrefix.trim(),
+                                    nextInvoiceNumber = nextInvoiceText.toLongOrNull()?.coerceAtLeast(1L) ?: 1001L,
+                                    logoBase64 = logoBase64,
+                                    signatureBase64 = signatureBase64,
+                                ),
+                            )
+                        },
+                        enabled = !busy && isWorkspaceOwner,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().height(52.dp).testTag("save_profile_button"),
+                    ) {
+                        Icon(Icons.Filled.Save, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            when {
+                                !isWorkspaceOwner -> "Only Workspace Owner Can Edit Profile"
+                                busy -> "Saving..."
+                                else -> "Save Business Profile"
+                            },
+                        )
+                    }
+
+                    if (isCloudSignedIn) {
+                        OutlinedButton(
+                            onClick = onSyncLocalToCloud,
+                            enabled = !busy,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("settings_sync_local_to_cloud_button"),
+                        ) {
+                            Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.action_sync_local_to_cloud))
+                        }
+                    }
+                }
+            }
+
+            SettingsSection.PARTIES -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    item {
+                        Button(
+                            onClick = {
+                                editingParty = null
+                                showPartyDialog = true
+                            },
+                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("add_party_button"),
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Add Buyer / Supplier Party")
+                        }
+                    }
+
+                    if (parties.isEmpty()) {
+                        item {
+                            Text(
+                                text = "Save regular buyers, consignees, and suppliers here for 1-tap auto-fill when creating Tax Invoices.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
+                    } else {
+                        items(parties, key = { it.id }) { party ->
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(party.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                            StatusChip(party.partyType, MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
+                                        }
+                                        if (party.gstin.isNotBlank()) {
+                                            Text("GSTIN: ${party.gstin}", style = MaterialTheme.typography.bodySmall)
+                                        }
+                                        Text(
+                                            listOf(party.state, party.mobile).filter { it.isNotBlank() }.joinToString(" • "),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Row {
+                                        IconButton(onClick = {
+                                            editingParty = party
+                                            showPartyDialog = true
+                                        }) {
+                                            Icon(Icons.Filled.Edit, contentDescription = "Edit party")
+                                        }
+                                        IconButton(onClick = { onDeleteParty(party.id) }) {
+                                            Icon(Icons.Filled.Delete, contentDescription = "Delete party", tint = MaterialTheme.colorScheme.error)
+                                        }
                                     }
                                 }
                             }
@@ -980,6 +1130,166 @@ fun ProfilePartiesScreen(
                 onSaveParty(party)
             },
         )
+    }
+
+    if (showPrivacyDialog) {
+        AlertDialog(
+            onDismissRequest = { showPrivacyDialog = false },
+            title = { Text("Privacy Policy & Data Safety") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "KhataBill GST Billing respects your business privacy:",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "• Google Sign-In: We use your Google email and display name only to authenticate your account and sync your business workspace across devices.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        text = "• Business & Billing Data: Your firm profile, GST invoices, party directory, inventory, and staff Gmail access links are securely stored in your private Firebase Firestore workspace protected by owner-only security rules.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        text = "• Subscriptions & Payments: All paid multi-user plans are processed exclusively by Google Play Billing. KhataBill never collects or stores your credit/debit card or bank password.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        text = "• Backup & Deletion: You can export a full JSON backup anytime from the Home screen, or permanently delete your account and all cloud data from Settings -> Delete Account & Data.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showPrivacyDialog = false },
+                    modifier = Modifier.testTag("privacy_dialog_close_button"),
+                ) {
+                    Text("Close")
+                }
+            },
+        )
+    }
+
+    if (showDeleteAccountDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!busy) showDeleteAccountDialog = false },
+            title = {
+                Text(
+                    text = "Delete Account & All Data?",
+                    color = MaterialTheme.colorScheme.error,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "This will permanently delete your KhataBill profile, saved GST bills, parties, inventory, stock ledger, and staff workspace links from Firebase and this phone.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        text = "Tip: If you want a copy of your bills first, tap Cancel and use Backup Data on the Home screen. Active Google Play subscriptions can be managed anytime in Google Play Store -> Payments & subscriptions.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteAccountDialog = false
+                        onDeleteAccount()
+                    },
+                    enabled = !busy,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_account_button"),
+                ) {
+                    Text("Delete Permanently")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteAccountDialog = false },
+                    enabled = !busy,
+                    modifier = Modifier.testTag("cancel_delete_account_button"),
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SettingsMenuTile(
+    icon: ImageVector,
+    iconTint: Color,
+    iconBg: Color,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    Card(
+        onClick = onClick,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Surface(
+                color = iconBg,
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.padding(10.dp).size(22.dp),
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "Open $title",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

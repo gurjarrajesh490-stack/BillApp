@@ -467,31 +467,62 @@ object BackupRestoreManager {
         put("logoBase64", p.logoBase64)
         put("signatureBase64", p.signatureBase64)
         put("invoiceTemplate", InvoiceTemplate.fromRaw(p.invoiceTemplate).name)
+        put("accountMode", com.example.model.AccountMode.fromRaw(p.accountMode).name)
+        put("subscriptionStatus", com.example.model.SubscriptionStatus.fromRaw(p.subscriptionStatus).name)
+        put("trialStartMillis", p.trialStartMillis)
+        put("trialEndMillis", p.trialEndMillis)
+        put("subscriptionExpiresMillis", p.subscriptionExpiresMillis)
+        put("autoPayEnabled", p.autoPayEnabled)
+        put("phonePeUpiId", p.phonePeUpiId)
+        put("mandateReferenceId", p.mandateReferenceId)
+        put("paymentMode", com.example.model.SubscriptionPaymentMode.fromRaw(p.paymentMode).name)
+        put("memberEmails", JSONArray(p.memberEmails))
     }
 
-    private fun decodeProfile(obj: JSONObject): BusinessProfile = BusinessProfile(
-        companyName = obj.optString("companyName", "").trim(),
-        address = obj.optString("address", "").trim(),
-        city = obj.optString("city", "").trim(),
-        state = obj.optString("state", "Rajasthan").trim().ifBlank { "Rajasthan" },
-        email = obj.optString("email", "").trim(),
-        gstin = obj.optString("gstin", "").trim(),
-        mobile = obj.optString("mobile", "").trim(),
-        bankName = obj.optString("bankName", "").trim(),
-        accountNo = obj.optString("accountNo", "").trim(),
-        ifscCode = obj.optString("ifscCode", "").trim(),
-        panNo = obj.optString("panNo", "").trim(),
-        declaration = obj.optString("declaration", BusinessProfile.DEFAULT_DECLARATION)
-            .ifBlank { BusinessProfile.DEFAULT_DECLARATION },
-        jurisdiction = obj.optString("jurisdiction", "").trim(),
-        signatoryName = obj.optString("signatoryName", "Authorised Signatory")
-            .ifBlank { "Authorised Signatory" },
-        invoicePrefix = obj.optString("invoicePrefix", "").trim(),
-        nextInvoiceNumber = obj.optLong("nextInvoiceNumber", 1001L).coerceIn(1L, 99999999L),
-        logoBase64 = obj.optString("logoBase64", ""),
-        signatureBase64 = obj.optString("signatureBase64", ""),
-        invoiceTemplate = InvoiceTemplate.fromRaw(obj.optString("invoiceTemplate", InvoiceTemplate.CLASSIC_GST.name)).name,
-    )
+    private fun decodeProfile(obj: JSONObject): BusinessProfile {
+        val memberArr = obj.optJSONArray("memberEmails")
+        val memberEmails = buildList {
+            if (memberArr != null) {
+                for (i in 0 until memberArr.length()) {
+                    val em = memberArr.optString(i, "").trim().lowercase(Locale.US)
+                    if (em.isNotBlank()) add(em)
+                }
+            }
+        }
+        return BusinessProfile(
+            companyName = obj.optString("companyName", "").trim(),
+            address = obj.optString("address", "").trim(),
+            city = obj.optString("city", "").trim(),
+            state = obj.optString("state", "Rajasthan").trim().ifBlank { "Rajasthan" },
+            email = obj.optString("email", "").trim(),
+            gstin = obj.optString("gstin", "").trim(),
+            mobile = obj.optString("mobile", "").trim(),
+            bankName = obj.optString("bankName", "").trim(),
+            accountNo = obj.optString("accountNo", "").trim(),
+            ifscCode = obj.optString("ifscCode", "").trim(),
+            panNo = obj.optString("panNo", "").trim(),
+            declaration = obj.optString("declaration", BusinessProfile.DEFAULT_DECLARATION)
+                .ifBlank { BusinessProfile.DEFAULT_DECLARATION },
+            jurisdiction = obj.optString("jurisdiction", "").trim(),
+            signatoryName = obj.optString("signatoryName", "Authorised Signatory")
+                .ifBlank { "Authorised Signatory" },
+            invoicePrefix = obj.optString("invoicePrefix", "").trim(),
+            nextInvoiceNumber = obj.optLong("nextInvoiceNumber", 1001L).coerceIn(1L, 99999999L),
+            logoBase64 = obj.optString("logoBase64", ""),
+            signatureBase64 = obj.optString("signatureBase64", ""),
+            invoiceTemplate = InvoiceTemplate.fromRaw(obj.optString("invoiceTemplate", InvoiceTemplate.CLASSIC_GST.name)).name,
+            accountMode = com.example.model.AccountMode.fromRaw(obj.optString("accountMode", "")).name,
+            subscriptionStatus = com.example.model.SubscriptionStatus.fromRaw(obj.optString("subscriptionStatus", "")).name,
+            trialStartMillis = obj.optLong("trialStartMillis", 0L).coerceAtLeast(0L),
+            trialEndMillis = obj.optLong("trialEndMillis", 0L).coerceAtLeast(0L),
+            subscriptionExpiresMillis = obj.optLong("subscriptionExpiresMillis", 0L).coerceAtLeast(0L),
+            autoPayEnabled = obj.optBoolean("autoPayEnabled", false),
+            phonePeUpiId = obj.optString("phonePeUpiId", "").trim(),
+            mandateReferenceId = obj.optString("mandateReferenceId", "").trim(),
+            paymentMode = com.example.model.SubscriptionPaymentMode.fromRaw(obj.optString("paymentMode", "")).name,
+            memberEmails = memberEmails,
+        )
+    }
 
     private fun encodeParty(p: Party): JSONObject = JSONObject().apply {
         put("name", p.name)

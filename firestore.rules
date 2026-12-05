@@ -1,19 +1,36 @@
 rules_version = '2';
+
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Global default-deny safety net
-    match /{document=**} {
-      allow read, write: if false;
-    }
+    // --- GLOBAL HELPERS ---
 
-    // --- GLOBAL HARDENED PRIMITIVES ---
-    function isSignedIn() {
+    function isAuthenticated() {
       return request.auth != null;
     }
 
     function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAppAdmin() {
+      return isAuthenticated() &&
+        'email' in request.auth.token &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email.lower() == 'gurjarrajesh490@gmail.com';
+    }
+
+    function isWorkspaceMember(userId) {
+      return isAuthenticated() &&
+        'email' in request.auth.token &&
+        request.auth.token.email_verified == true &&
+        exists(/databases/$(database)/documents/users/$(userId)) &&
+        ('memberEmails' in get(/databases/$(database)/documents/users/$(userId)).data) &&
+        (request.auth.token.email.lower() in get(/databases/$(database)/documents/users/$(userId)).data.memberEmails);
+    }
+
+    function canAccessWorkspace(userId) {
+      return isOwner(userId) || isWorkspaceMember(userId);
     }
 
     function isValidId(id) {
@@ -34,6 +51,14 @@ service cloud.firestore {
 
     function isOptStr(data, key, maxLen) {
       return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptIntRange(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is int && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isOptBool(data, key) {
+      return !(key in data) || (data[key] is bool);
     }
 
     function isNum(val, minVal, maxVal) {
@@ -67,6 +92,97 @@ service cloud.firestore {
         isOptStr(data, 'logoBase64', 150000) &&
         isOptStr(data, 'signatureBase64', 150000) &&
         (!('invoiceTemplate' in data) || data.invoiceTemplate in ['CLASSIC_GST', 'SIMPLE', 'PROFESSIONAL', 'MODERN']) &&
+        (!('accountMode' in data) || data.accountMode in ['SINGLE_USER', 'MULTI_USER']) &&
+        (!('subscriptionStatus' in data) || data.subscriptionStatus in ['TRIAL', 'ACTIVE', 'PENDING_MANDATE', 'EXPIRED']) &&
+        isOptIntRange(data, 'trialStartMillis', 0, 9999999999999) &&
+        isOptIntRange(data, 'trialEndMillis', 0, 9999999999999) &&
+        isOptIntRange(data, 'subscriptionExpiresMillis', 0, 9999999999999) &&
+        isOptBool(data, 'autoPayEnabled') &&
+        isOptStr(data, 'phonePeUpiId', 100) &&
+        isOptStr(data, 'mandateReferenceId', 100) &&
+        (!('paymentMode' in data) || data.paymentMode in ['PHONEPE_AUTOPAY']) &&
+        (!('memberEmails' in data) || (data.memberEmails is list && data.memberEmails.size() <= 20)) &&
+        isOptStr(data, 'uid', 128) &&
+        isOptStr(data, 'displayName', 150) &&
+        isOptStr(data, 'firmName', 150) &&
+        isOptStr(data, 'mobileNumber', 30) &&
+        (!('currentPlan' in data) || data.currentPlan in [
+          'free', 'user_1_monthly', 'user_2_monthly', 'user_3_monthly', 'user_4_monthly', 'user_5_monthly',
+          'user_1_yearly', 'user_2_yearly', 'user_3_yearly', 'user_4_yearly', 'user_5_yearly'
+        ]) &&
+        (!('planStatus' in data) || data.planStatus in ['active', 'expired', 'free']) &&
+        (!('lastActive' in data) || isValidTs(data.lastActive)) &&
+        isValidTs(data.createdAt) &&
+        isValidTs(data.updatedAt);
+    }
+
+    function isValidAppSubscriptionSettings(data) {
+      return data.offerBannerEnabled is bool &&
+        isOptStr(data, 'offerTitle', 150) &&
+        isOptStr(data, 'discountBadgeText', 100) &&
+        isOptStr(data, 'offerExpiryDate', 40) &&
+        data.activeOfferMode in ['standard', 'offer'] &&
+        isOptStr(data, 'activeOfferId', 60) &&
+        (!('planOfferModes' in data) || (data.planOfferModes is map && data.planOfferModes.size() <= 20)) &&
+        data.tier1Enabled is bool &&
+        data.tier2Enabled is bool &&
+        data.tier3Enabled is bool &&
+        isOptBool(data, 'tier4Enabled') &&
+        data.tier5Enabled is bool &&
+        isValidTs(data.updatedAt);
+    }
+
+    function isValidSubscriptionConfig(data) {
+      return isNum(data.singleUserMonthlyFee, 0, 100000) &&
+        isNum(data.multiUserMonthlyFee, 0, 500000) &&
+        isNum(data.extraUserMonthlyFee, 0, 100000) &&
+        data.multiUserIncludedSeats is int && data.multiUserIncludedSeats >= 2 && data.multiUserIncludedSeats <= 100 &&
+        data.freeTrialDays is int && data.freeTrialDays >= 0 && data.freeTrialDays <= 30 &&
+        data.billingCycleDays is int && data.billingCycleDays >= 7 && data.billingCycleDays <= 365 &&
+        isOptStr(data, 'paymentModeLabel', 100) &&
+        isOptStr(data, 'phonePePayeeUpiId', 100) &&
+        isOptStr(data, 'phonePePayeeName', 100) &&
+        isOptStr(data, 'phonePeMandateUrl', 400) &&
+        (!('phonePeMandateUrl' in data) || data.phonePeMandateUrl == '' || data.phonePeMandateUrl.matches('^https://.*')) &&
+        isOptStr(data, 'supportMobile', 30) &&
+        isValidTs(data.updatedAt);
+    }
+
+    function isValidTeamMember(data, userId) {
+      return data.userId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 150 &&
+        isOptStr(data, 'mobile', 30) &&
+        data.role in ['MANAGER', 'BILLING_STAFF', 'VIEWER'] &&
+        data.active is bool &&
+        isValidTs(data.createdAt) &&
+        isValidTs(data.updatedAt);
+    }
+
+    function isValidWorkspaceLink(data) {
+      return isValidId(data.ownerUid) &&
+        data.ownerCompanyName is string && data.ownerCompanyName.size() >= 1 && data.ownerCompanyName.size() <= 150 &&
+        isOptStr(data, 'ownerEmail', 150) &&
+        data.memberEmail is string && data.memberEmail.size() >= 5 && data.memberEmail.size() <= 150 &&
+        isOptStr(data, 'memberName', 120) &&
+        data.role in ['MANAGER', 'BILLING_STAFF', 'VIEWER'] &&
+        data.active is bool &&
+        isValidTs(data.createdAt) &&
+        isValidTs(data.updatedAt);
+    }
+
+    function isValidSubscriptionRequest(data) {
+      return isValidId(data.userId) &&
+        isOptStr(data, 'userEmail', 150) &&
+        isOptStr(data, 'companyName', 150) &&
+        data.accountMode in ['SINGLE_USER', 'MULTI_USER'] &&
+        data.teamUserCount is int && data.teamUserCount >= 1 && data.teamUserCount <= 100 &&
+        isNum(data.monthlyAmount, 0, 500000) &&
+        data.paymentMode in ['PHONEPE_AUTOPAY'] &&
+        isOptStr(data, 'phonePeUpiId', 100) &&
+        data.mandateReferenceId is string && data.mandateReferenceId.size() >= 4 && data.mandateReferenceId.size() <= 100 &&
+        data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+        data.billingCycleDays is int && data.billingCycleDays >= 7 && data.billingCycleDays <= 365 &&
         isValidTs(data.createdAt) &&
         isValidTs(data.updatedAt);
     }
@@ -182,45 +298,218 @@ service cloud.firestore {
         isValidTs(data.updatedAt);
     }
 
-    // --- COLLECTION RULES ---
+    // --- GLOBAL OFFERS & PLAY BILLING SUBSCRIPTION CONTROL (ADMIN WRITE, SIGNED-IN READ) ---
+
+    match /app_config/{docId} {
+      allow get: if isAuthenticated() && docId == 'subscription_settings';
+      allow list: if false;
+      allow create, update: if isAppAdmin() &&
+        docId == 'subscription_settings' &&
+        incoming().keys().hasAll([
+          'offerBannerEnabled', 'activeOfferMode',
+          'tier1Enabled', 'tier2Enabled', 'tier3Enabled', 'tier5Enabled', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'offerBannerEnabled', 'offerTitle', 'discountBadgeText', 'offerExpiryDate',
+          'activeOfferMode', 'activeOfferId', 'planOfferModes',
+          'tier1Enabled', 'tier2Enabled', 'tier3Enabled', 'tier4Enabled', 'tier5Enabled', 'updatedAt'
+        ]) &&
+        isValidAppSubscriptionSettings(incoming());
+      allow delete: if false;
+    }
+
+    // --- GLOBAL SUBSCRIPTION FEE & CONFIG (ADMIN WRITE, AUTHENTICATED READ) ---
+
+    match /app_settings/{docId} {
+      allow get: if isAuthenticated() && docId == 'subscription_config';
+      allow list: if false;
+      allow create, update: if isAppAdmin() &&
+        docId == 'subscription_config' &&
+        incoming().keys().hasAll([
+          'singleUserMonthlyFee', 'multiUserMonthlyFee', 'extraUserMonthlyFee',
+          'multiUserIncludedSeats', 'freeTrialDays', 'billingCycleDays', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'singleUserMonthlyFee', 'multiUserMonthlyFee', 'extraUserMonthlyFee',
+          'multiUserIncludedSeats', 'freeTrialDays', 'billingCycleDays',
+          'paymentModeLabel', 'phonePePayeeUpiId', 'phonePePayeeName',
+          'phonePeMandateUrl', 'supportMobile', 'updatedAt'
+        ]) &&
+        isValidSubscriptionConfig(incoming());
+      allow delete: if false;
+    }
+
+    // --- SHARED WORKSPACE ACCESS LINKS (MULTI-USER TEAM DISCOVERY) ---
+
+    match /workspace_links/{linkId} {
+      allow get, list: if isAuthenticated() &&
+        request.auth.token.email != null &&
+        request.auth.token.email_verified == true &&
+        (resource.data.ownerUid == request.auth.uid || resource.data.memberEmail == request.auth.token.email.lower());
+
+      allow create: if isAuthenticated() &&
+        isValidId(linkId) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().keys().hasAll(['ownerUid', 'ownerCompanyName', 'memberEmail', 'role', 'active', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'ownerUid', 'ownerCompanyName', 'ownerEmail', 'memberEmail',
+          'memberName', 'role', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidWorkspaceLink(incoming());
+
+      allow update: if isAuthenticated() &&
+        isValidId(linkId) &&
+        existing().ownerUid == request.auth.uid &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'ownerCompanyName', 'ownerEmail', 'memberName', 'role', 'active', 'updatedAt'
+        ]) &&
+        isValidWorkspaceLink(incoming());
+
+      allow delete: if isAuthenticated() &&
+        isValidId(linkId) &&
+        (
+          existing().ownerUid == request.auth.uid ||
+          (request.auth.token.email != null &&
+            request.auth.token.email_verified == true &&
+            existing().memberEmail == request.auth.token.email.lower())
+        );
+    }
+
+    // --- PHONEPE MONTHLY MANDATE APPROVAL REQUESTS ---
+
+    match /subscription_requests/{requestId} {
+      allow get, list: if isAppAdmin() ||
+        (isAuthenticated() && resource.data.userId == request.auth.uid);
+
+      allow create: if isAuthenticated() &&
+        isValidId(requestId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'PENDING' &&
+        incoming().keys().hasAll([
+          'userId', 'accountMode', 'teamUserCount', 'monthlyAmount',
+          'paymentMode', 'mandateReferenceId', 'status', 'billingCycleDays',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'userEmail', 'companyName', 'accountMode', 'teamUserCount',
+          'monthlyAmount', 'paymentMode', 'phonePeUpiId', 'mandateReferenceId',
+          'status', 'billingCycleDays', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidSubscriptionRequest(incoming());
+
+      allow update: if isAppAdmin() &&
+        isValidId(requestId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        isValidSubscriptionRequest(incoming());
+
+      allow delete: if isAppAdmin() ||
+        (isAuthenticated() && existing().userId == request.auth.uid && existing().status == 'PENDING');
+    }
+
+    // --- USER WORKSPACES & SUBCOLLECTIONS ---
 
     match /users/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
-      allow list: if false;
+      allow get: if (canAccessWorkspace(userId) || isAppAdmin()) && isValidId(userId);
+      allow list: if isAppAdmin();
 
       allow create: if isOwner(userId) &&
         isValidId(userId) &&
         incoming().keys().hasAll(['userId', 'companyName', 'state', 'nextInvoiceNumber', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly([
-          'userId', 'companyName', 'address', 'city', 'state', 'email', 'gstin', 'mobile',
+          'userId', 'uid', 'displayName', 'firmName', 'mobileNumber', 'currentPlan', 'planStatus', 'lastActive',
+          'companyName', 'address', 'city', 'state', 'email', 'gstin', 'mobile',
           'bankName', 'accountNo', 'ifscCode', 'panNo', 'declaration', 'jurisdiction', 'signatoryName',
           'invoicePrefix', 'nextInvoiceNumber', 'logoBase64', 'signatureBase64',
-          'invoiceTemplate', 'createdAt', 'updatedAt'
+          'invoiceTemplate', 'accountMode', 'subscriptionStatus', 'trialStartMillis',
+          'trialEndMillis', 'subscriptionExpiresMillis', 'autoPayEnabled', 'phonePeUpiId',
+          'mandateReferenceId', 'paymentMode', 'memberEmails', 'createdAt', 'updatedAt'
         ]) &&
+        (!('subscriptionStatus' in incoming()) || incoming().subscriptionStatus in ['TRIAL', 'PENDING_MANDATE'] || isAppAdmin()) &&
+        (!('subscriptionExpiresMillis' in incoming()) || incoming().subscriptionExpiresMillis == 0 || isAppAdmin()) &&
         isValidBusinessProfile(incoming(), userId);
 
-      allow update: if isOwner(userId) &&
-        isValidId(userId) &&
-        isValidBusinessProfile(incoming(), userId) &&
+      function hasOnlyAllowedProfileKeys(data) {
+        return data.keys().hasOnly([
+          'userId', 'uid', 'displayName', 'firmName', 'mobileNumber', 'currentPlan', 'planStatus', 'lastActive',
+          'companyName', 'address', 'city', 'state', 'email', 'gstin', 'mobile',
+          'bankName', 'accountNo', 'ifscCode', 'panNo', 'declaration', 'jurisdiction', 'signatoryName',
+          'invoicePrefix', 'nextInvoiceNumber', 'logoBase64', 'signatureBase64',
+          'invoiceTemplate', 'accountMode', 'subscriptionStatus', 'trialStartMillis',
+          'trialEndMillis', 'subscriptionExpiresMillis', 'autoPayEnabled', 'phonePeUpiId',
+          'mandateReferenceId', 'paymentMode', 'memberEmails', 'createdAt', 'updatedAt'
+        ]);
+      }
+
+      function canOwnerUpdateProfile(changed, oldData, newData) {
+        return !changed.hasAny(['subscriptionExpiresMillis']) &&
+          (!('subscriptionStatus' in changed) || newData.subscriptionStatus in ['TRIAL', 'PENDING_MANDATE', 'EXPIRED'] || isAppAdmin()) &&
+          (!('trialStartMillis' in changed) || !('trialStartMillis' in oldData) || oldData.trialStartMillis == 0 || isAppAdmin()) &&
+          (!('trialEndMillis' in changed) || !('trialEndMillis' in oldData) || oldData.trialEndMillis == 0 || isAppAdmin());
+      }
+
+      function isAuthorizedUserProfileUpdate(userId, changed, oldData, newData) {
+        return (
+            isOwner(userId) &&
+            canOwnerUpdateProfile(changed, oldData, newData)
+          ) || (
+            isAppAdmin() &&
+            changed.hasOnly([
+              'subscriptionStatus', 'subscriptionExpiresMillis', 'autoPayEnabled',
+              'mandateReferenceId', 'accountMode', 'updatedAt'
+            ])
+          ) || (
+            !isOwner(userId) &&
+            isAuthenticated() &&
+            'email' in request.auth.token &&
+            request.auth.token.email_verified == true &&
+            'memberEmails' in oldData &&
+            request.auth.token.email.lower() in oldData.memberEmails &&
+            changed.hasOnly(['nextInvoiceNumber', 'updatedAt'])
+          );
+      }
+
+      allow update: if isValidId(userId) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
-        (
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'companyName', 'address', 'city', 'state', 'email', 'gstin', 'mobile',
-            'bankName', 'accountNo', 'ifscCode', 'panNo', 'declaration', 'jurisdiction', 'signatoryName',
-            'invoicePrefix', 'nextInvoiceNumber', 'logoBase64', 'signatureBase64',
-            'invoiceTemplate', 'updatedAt'
-          ]) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['nextInvoiceNumber', 'updatedAt'])
-        );
+        hasOnlyAllowedProfileKeys(incoming()) &&
+        isAuthorizedUserProfileUpdate(userId, incoming().diff(existing()).affectedKeys(), existing(), incoming()) &&
+        isValidBusinessProfile(incoming(), userId);
 
       allow delete: if isOwner(userId) && isValidId(userId);
 
-      match /parties/{partyId} {
-        allow get: if isOwner(userId) && isValidId(partyId);
-        allow list: if isOwner(userId);
+      match /team_members/{memberId} {
+        allow get: if canAccessWorkspace(userId) && isValidId(memberId);
+        allow list: if canAccessWorkspace(userId);
 
         allow create: if isOwner(userId) &&
+          isValidId(memberId) &&
+          incoming().keys().hasAll(['userId', 'name', 'email', 'role', 'active', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly([
+            'userId', 'name', 'email', 'mobile', 'role', 'active', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidTeamMember(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(memberId) &&
+          isValidTeamMember(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'email', 'mobile', 'role', 'active', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(memberId);
+      }
+
+      match /parties/{partyId} {
+        allow get: if canAccessWorkspace(userId) && isValidId(partyId);
+        allow list: if canAccessWorkspace(userId);
+
+        allow create: if canAccessWorkspace(userId) &&
           isValidId(partyId) &&
           incoming().keys().hasAll(['userId', 'name', 'partyType', 'state', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly([
@@ -229,7 +518,7 @@ service cloud.firestore {
           ]) &&
           isValidParty(incoming(), userId);
 
-        allow update: if isOwner(userId) &&
+        allow update: if canAccessWorkspace(userId) &&
           isValidId(partyId) &&
           isValidParty(incoming(), userId) &&
           incoming().userId == existing().userId &&
@@ -239,14 +528,14 @@ service cloud.firestore {
             'email', 'consigneeName', 'consigneeAddress', 'consigneeState', 'updatedAt'
           ]);
 
-        allow delete: if isOwner(userId) && isValidId(partyId);
+        allow delete: if canAccessWorkspace(userId) && isValidId(partyId);
       }
 
       match /inventory/{itemId} {
-        allow get: if isOwner(userId) && isValidId(itemId);
-        allow list: if isOwner(userId);
+        allow get: if canAccessWorkspace(userId) && isValidId(itemId);
+        allow list: if canAccessWorkspace(userId);
 
-        allow create: if isOwner(userId) &&
+        allow create: if canAccessWorkspace(userId) &&
           isValidId(itemId) &&
           incoming().keys().hasAll(['userId', 'name', 'unit', 'currentStock', 'saleRate', 'gstRate', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly([
@@ -256,7 +545,7 @@ service cloud.firestore {
           ]) &&
           isValidInventoryItem(incoming(), userId);
 
-        allow update: if isOwner(userId) &&
+        allow update: if canAccessWorkspace(userId) &&
           isValidId(itemId) &&
           isValidInventoryItem(incoming(), userId) &&
           incoming().userId == existing().userId &&
@@ -269,19 +558,19 @@ service cloud.firestore {
             ])
           );
 
-        allow delete: if isOwner(userId) && isValidId(itemId);
+        allow delete: if canAccessWorkspace(userId) && isValidId(itemId);
       }
 
       match /invoices/{invoiceId} {
-        allow get: if isOwner(userId) && isValidId(invoiceId);
-        allow list: if isOwner(userId);
+        allow get: if canAccessWorkspace(userId) && isValidId(invoiceId);
+        allow list: if canAccessWorkspace(userId);
 
-        allow create: if isOwner(userId) &&
+        allow create: if canAccessWorkspace(userId) &&
           isValidId(invoiceId) &&
           incoming().keys().size() == 41 &&
           isValidInvoice(incoming(), userId);
 
-        allow update: if isOwner(userId) &&
+        allow update: if canAccessWorkspace(userId) &&
           isValidId(invoiceId) &&
           isValidInvoice(incoming(), userId) &&
           incoming().userId == existing().userId &&
@@ -301,14 +590,14 @@ service cloud.firestore {
             ])
           );
 
-        allow delete: if isOwner(userId) && isValidId(invoiceId);
+        allow delete: if canAccessWorkspace(userId) && isValidId(invoiceId);
       }
 
       match /stock_movements/{movementId} {
-        allow get: if isOwner(userId) && isValidId(movementId);
-        allow list: if isOwner(userId);
+        allow get: if canAccessWorkspace(userId) && isValidId(movementId);
+        allow list: if canAccessWorkspace(userId);
 
-        allow create: if isOwner(userId) &&
+        allow create: if canAccessWorkspace(userId) &&
           isValidId(movementId) &&
           incoming().keys().hasAll([
             'userId', 'itemId', 'itemName', 'unit', 'movementType',
@@ -322,47 +611,47 @@ service cloud.firestore {
           isValidStockMovement(incoming(), userId);
 
         allow update: if false;
-        allow delete: if isOwner(userId) && isValidId(movementId);
+        allow delete: if canAccessWorkspace(userId) && isValidId(movementId);
       }
 
       match /shipping_addresses/{addressId} {
-        allow get: if isOwner(userId) && isValidId(addressId);
-        allow list: if isOwner(userId);
+        allow get: if canAccessWorkspace(userId) && isValidId(addressId);
+        allow list: if canAccessWorkspace(userId);
 
-        allow create: if isOwner(userId) &&
+        allow create: if canAccessWorkspace(userId) &&
           isValidId(addressId) &&
           incoming().keys().hasAll(['userId', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['userId', 'name', 'address', 'state', 'createdAt', 'updatedAt']) &&
           isValidShippingAddress(incoming(), userId);
 
-        allow update: if isOwner(userId) &&
+        allow update: if canAccessWorkspace(userId) &&
           isValidId(addressId) &&
           isValidShippingAddress(incoming(), userId) &&
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'address', 'state', 'updatedAt']);
 
-        allow delete: if isOwner(userId) && isValidId(addressId);
+        allow delete: if canAccessWorkspace(userId) && isValidId(addressId);
       }
 
       match /vehicles/{vehicleId} {
-        allow get: if isOwner(userId) && isValidId(vehicleId);
-        allow list: if isOwner(userId);
+        allow get: if canAccessWorkspace(userId) && isValidId(vehicleId);
+        allow list: if canAccessWorkspace(userId);
 
-        allow create: if isOwner(userId) &&
+        allow create: if canAccessWorkspace(userId) &&
           isValidId(vehicleId) &&
           incoming().keys().hasAll(['userId', 'vehicleNumber', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['userId', 'vehicleNumber', 'driverOrNote', 'createdAt', 'updatedAt']) &&
           isValidVehicle(incoming(), userId);
 
-        allow update: if isOwner(userId) &&
+        allow update: if canAccessWorkspace(userId) &&
           isValidId(vehicleId) &&
           isValidVehicle(incoming(), userId) &&
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['vehicleNumber', 'driverOrNote', 'updatedAt']);
 
-        allow delete: if isOwner(userId) && isValidId(vehicleId);
+        allow delete: if canAccessWorkspace(userId) && isValidId(vehicleId);
       }
     }
   }

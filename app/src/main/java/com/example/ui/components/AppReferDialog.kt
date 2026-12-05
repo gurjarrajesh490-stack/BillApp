@@ -14,14 +14,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -31,11 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,7 +46,6 @@ import com.example.ui.theme.LedgerNavyDark
 import com.example.ui.theme.MonoAmountStyle
 import com.example.ui.theme.SaffronAmberLight
 import com.example.util.AppReferHelper
-import kotlinx.coroutines.launch
 
 @Composable
 fun AppReferDialog(
@@ -63,14 +55,12 @@ fun AppReferDialog(
     onShowMessage: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var preparingApk by remember { mutableStateOf(false) }
     val referralCode = remember(companyName, userId) {
         AppReferHelper.buildReferralCode(companyName, userId)
     }
 
     AlertDialog(
-        onDismissRequest = { if (!preparingApk) onDismiss() },
+        onDismissRequest = onDismiss,
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -160,56 +150,8 @@ fun AppReferDialog(
                     }
                 }
 
-                // Primary Action: Share KhataBill.apk File directly
+                // Primary Action: Share Play Store Link & Invite via WhatsApp / Apps
                 Button(
-                    onClick = {
-                        if (preparingApk) return@Button
-                        preparingApk = true
-                        scope.launch {
-                            val result = AppReferHelper.shareAppApk(
-                                context = context,
-                                companyName = companyName,
-                                referralCode = referralCode,
-                            )
-                            preparingApk = false
-                            result.onSuccess {
-                                onDismiss()
-                            }.onFailure { err ->
-                                onShowMessage(err.localizedMessage ?: "Could not prepare KhataBill.apk for sharing.")
-                            }
-                        }
-                    },
-                    enabled = !preparingApk,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("refer_share_apk_button"),
-                ) {
-                    if (preparingApk) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            strokeWidth = 2.dp,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.refer_preparing_apk),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    } else {
-                        Icon(Icons.Filled.Android, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.refer_share_apk),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-
-                FilledTonalButton(
                     onClick = {
                         AppReferHelper.shareInviteMessage(context, companyName, referralCode)
                             .onFailure { err ->
@@ -217,7 +159,6 @@ fun AppReferDialog(
                             }
                         onDismiss()
                     },
-                    enabled = !preparingApk,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -242,12 +183,11 @@ fun AppReferDialog(
                         )
                         val copied = AppReferHelper.copyReferralToClipboard(context, fullInvite)
                         onShowMessage(
-                            if (copied) "Referral invite & link copied!"
+                            if (copied) "Play Store invite & link copied!"
                             else "Could not copy invite message.",
                         )
                         onDismiss()
                     },
-                    enabled = !preparingApk,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -268,7 +208,6 @@ fun AppReferDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                enabled = !preparingApk,
                 modifier = Modifier.testTag("refer_dialog_close_button"),
             ) {
                 Text("Close")

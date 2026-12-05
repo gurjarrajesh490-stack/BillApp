@@ -1,5 +1,8 @@
 package com.example.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,7 +21,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -49,6 +54,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -59,11 +65,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
@@ -87,6 +95,9 @@ import com.example.model.Party
 import com.example.model.PaymentStatus
 import com.example.model.UiState
 import com.example.ui.components.AppReferDialog
+import com.example.ui.components.CompleteBusinessProfileCard
+import com.example.ui.components.MultiUserSubscriptionSection
+import com.example.ui.screens.AdminPanelScreen
 import com.example.ui.screens.BillsScreen
 import com.example.ui.screens.BulkUploadScreen
 import com.example.ui.screens.CustomersScreen
@@ -115,6 +126,8 @@ private enum class MainTab(
 private sealed interface SubScreen {
     data object None : SubScreen
     data object BulkUpload : SubScreen
+    data object Plans : SubScreen
+    data object AdminPanel : SubScreen
     data class InvoiceTemplates(val returnToInvoiceId: String? = null) : SubScreen
     data class PreviewInvoice(val invoiceId: String) : SubScreen
     data class EditInvoice(
@@ -138,9 +151,12 @@ fun KhataBillApp(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    var activeWorkspaceOwnerId by remember(currentUserId, isCloudSignedIn) {
+        mutableStateOf(currentUserId)
+    }
 
     val viewModel: KhataBillViewModel = viewModel(
-        key = "${currentUserId}_$isCloudSignedIn",
+        key = "${activeWorkspaceOwnerId}_${currentUserId}_$isCloudSignedIn",
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) {
@@ -160,8 +176,11 @@ fun KhataBillApp(
                 KhataBillViewModel(
                     repository = dataStore,
                     aiBillExtractor = AiBillExtractor(),
-                    currentUserId = currentUserId,
+                    currentUserId = activeWorkspaceOwnerId,
                     appContext = app.applicationContext,
+                    signedInUserId = currentUserId,
+                    userEmail = userEmail,
+                    userDisplayName = userDisplayName,
                 )
             }
         },
@@ -176,6 +195,16 @@ fun KhataBillApp(
     val aiSmartScanEnabled by viewModel.aiSmartScanEnabled.collectAsStateWithLifecycle()
     val savedShippingAddresses by viewModel.savedShippingAddresses.collectAsStateWithLifecycle()
     val savedVehicles by viewModel.savedVehicles.collectAsStateWithLifecycle()
+    val billingEntitlement by viewModel.billingEntitlement.collectAsStateWithLifecycle()
+    val billingConnectionStatus by viewModel.billingConnectionStatus.collectAsStateWithLifecycle()
+    val playBillingStatusMessage by viewModel.playBillingStatusMessage.collectAsStateWithLifecycle()
+    val monthlyPlans by viewModel.monthlySubscriptionPlans.collectAsStateWithLifecycle()
+    val yearlyPlans by viewModel.yearlySubscriptionPlans.collectAsStateWithLifecycle()
+    val openTestModeSignal by viewModel.openTestModeSignal.collectAsStateWithLifecycle()
+    val appSubscriptionSettings by viewModel.appSubscriptionSettings.collectAsStateWithLifecycle()
+    val registeredUsersDirectory by viewModel.registeredUsersDirectory.collectAsStateWithLifecycle()
+    val teamMembers by viewModel.teamMembers.collectAsStateWithLifecycle()
+    val sharedWorkspaces by viewModel.sharedWorkspaces.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
 
@@ -382,6 +411,98 @@ fun KhataBillApp(
                 subScreen = SubScreen.None
             }
         }
+        SubScreen.Plans -> {
+            BackHandler { subScreen = SubScreen.None }
+            Scaffold(
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                topBar = {
+                    TopAppBar(
+                        title = { Text("Subscription Plans (प्लान)") },
+                        navigationIcon = {
+                            IconButton(
+                                onClick = { subScreen = SubScreen.None },
+                                modifier = Modifier.testTag("plans_back_button"),
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                            }
+                        },
+                    )
+                },
+            ) { innerPad ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPad)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    MultiUserSubscriptionSection(
+                        entitlement = billingEntitlement,
+                        appSubscriptionSettings = appSubscriptionSettings,
+                        billingConnectionStatus = billingConnectionStatus,
+                        playStatusMessage = playBillingStatusMessage,
+                        monthlyPlans = monthlyPlans,
+                        yearlyPlans = yearlyPlans,
+                        teamMembers = teamMembers,
+                        sharedWorkspaces = sharedWorkspaces,
+                        activeWorkspaceOwnerId = activeWorkspaceOwnerId,
+                        signedInUserId = currentUserId,
+                        isWorkspaceOwner = viewModel.isWorkspaceOwner,
+                        isAppAdmin = viewModel.isAppAdmin,
+                        isCloudSignedIn = isCloudSignedIn,
+                        busy = busy,
+                        openTestModeSignal = openTestModeSignal,
+                        onOpenAdminPanel = {
+                            if (viewModel.isAppAdmin && isCloudSignedIn) {
+                                subScreen = SubScreen.AdminPanel
+                            }
+                        },
+                        onSwitchWorkspace = { ownerId ->
+                            activeWorkspaceOwnerId = ownerId.ifBlank { currentUserId }
+                        },
+                        onPurchasePlan = { plan ->
+                            viewModel.purchasePlaySubscription(context.findActivity(), plan)
+                        },
+                        onRestorePurchases = {
+                            viewModel.restorePlayPurchases()
+                        },
+                        onSimulateTestPlan = { tier, cycle ->
+                            viewModel.simulateTestSubscription(tier, cycle)
+                        },
+                        onResetToFreePlan = {
+                            viewModel.resetSubscriptionToFree()
+                        },
+                        onAddTeamMember = { name, email, mobile, role ->
+                            viewModel.saveTeamMember(name, email, mobile, role)
+                        },
+                        onDeleteTeamMember = { member ->
+                            viewModel.deleteTeamMember(member)
+                        },
+                        profile = activeProfile,
+                    )
+                    Spacer(Modifier.height(24.dp))
+                }
+            }
+            return
+        }
+        SubScreen.AdminPanel -> {
+            if (viewModel.isAppAdmin && isCloudSignedIn) {
+                AdminPanelScreen(
+                    userEmail = userEmail,
+                    registeredUsers = registeredUsersDirectory,
+                    subscriptionSettings = appSubscriptionSettings,
+                    busy = busy,
+                    onSaveSubscriptionSettings = { viewModel.saveAppSubscriptionSettings(it) },
+                    onShowMessage = viewModel::showMessage,
+                    onBack = { subScreen = SubScreen.None },
+                )
+                return
+            } else {
+                subScreen = SubScreen.None
+            }
+        }
         SubScreen.None -> Unit
     }
 
@@ -454,30 +575,128 @@ fun KhataBillApp(
                     }
                 }
 
-                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    if (activeWorkspaceOwnerId != currentUserId) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.fillMaxWidth().testTag("shared_workspace_banner"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Team Workspace: ${activeProfile.companyName.ifBlank { "Shared Firm" }}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = { activeWorkspaceOwnerId = currentUserId },
+                                    modifier = Modifier.testTag("switch_back_own_workspace"),
+                                ) {
+                                    Text("My Business")
+                                }
+                            }
+                        }
+                    }
+
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     when (currentTab) {
-                        MainTab.DASHBOARD -> DashboardScreen(
-                            profileState = profileState,
-                            invoicesState = invoicesState,
-                            inventoryState = inventoryState,
-                            onNewSaleBill = { subScreen = SubScreen.EditInvoice(null, BillType.SALE) },
-                            onNewPurchaseBill = { subScreen = SubScreen.EditInvoice(null, BillType.PURCHASE) },
-                            onOpenBulkUpload = { subScreen = SubScreen.BulkUpload },
-                            onOpenInventory = { currentTab = MainTab.INVENTORY },
-                            onOpenProfile = { currentTab = MainTab.PROFILE },
-                            onOpenInvoice = { inv -> subScreen = SubScreen.PreviewInvoice(inv.id) },
-                            onOpenAllBills = { currentTab = MainTab.BILLS },
-                            onBackupData = triggerBackupData,
-                            onRestoreBackup = triggerRestoreBackup,
-                            onOpenTemplates = { subScreen = SubScreen.InvoiceTemplates() },
-                            isCloudSignedIn = isCloudSignedIn,
-                            isSigningIn = isSigningInWithGoogle,
-                            userEmail = userEmail,
-                            userDisplayName = userDisplayName,
-                            userPhotoUrl = userPhotoUrl,
-                            onSignInWithGoogle = triggerGoogleSignIn,
-                            onReferApp = { showReferDialog = true },
-                        )
+                        MainTab.DASHBOARD -> {
+                            val showQuickProfileCard = isCloudSignedIn &&
+                                viewModel.isWorkspaceOwner &&
+                                profileState is UiState.Success &&
+                                activeProfile.needsQuickProfileCompletion()
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                if (sharedWorkspaces.isNotEmpty() && activeWorkspaceOwnerId == currentUserId) {
+                                    val firstFirm = sharedWorkspaces.first()
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                                            .testTag("dashboard_staff_shared_firm_banner"),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "Staff Access: ${firstFirm.ownerCompanyName.ifBlank { "Shared Firm" }}",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = "Tap Open to bill in your employer's shared workspace",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f),
+                                                )
+                                            }
+                                            Spacer(Modifier.width(8.dp))
+                                            Button(
+                                                onClick = { activeWorkspaceOwnerId = firstFirm.ownerUid },
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.testTag("dashboard_open_shared_firm_button"),
+                                            ) {
+                                                Text("Open")
+                                            }
+                                        }
+                                    }
+                                }
+                                if (showQuickProfileCard && sharedWorkspaces.isEmpty()) {
+                                    CompleteBusinessProfileCard(
+                                        initialFirmName = activeProfile.effectiveFirmName(),
+                                        initialMobileNumber = activeProfile.effectiveMobileNumber(),
+                                        busy = busy,
+                                        onSave = { firm, mob ->
+                                            viewModel.completeQuickBusinessProfile(firm, mob)
+                                        },
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                    )
+                                }
+                                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                    DashboardScreen(
+                                        profileState = profileState,
+                                        invoicesState = invoicesState,
+                                        inventoryState = inventoryState,
+                                        onNewSaleBill = { subScreen = SubScreen.EditInvoice(null, BillType.SALE) },
+                                        onNewPurchaseBill = { subScreen = SubScreen.EditInvoice(null, BillType.PURCHASE) },
+                                        onOpenBulkUpload = { subScreen = SubScreen.BulkUpload },
+                                        onOpenInventory = { currentTab = MainTab.INVENTORY },
+                                        onOpenProfile = { currentTab = MainTab.PROFILE },
+                                        onOpenInvoice = { inv -> subScreen = SubScreen.PreviewInvoice(inv.id) },
+                                        onOpenAllBills = { currentTab = MainTab.BILLS },
+                                        onBackupData = triggerBackupData,
+                                        onRestoreBackup = triggerRestoreBackup,
+                                        onOpenTemplates = { subScreen = SubScreen.InvoiceTemplates() },
+                                        isCloudSignedIn = isCloudSignedIn,
+                                        isSigningIn = isSigningInWithGoogle,
+                                        userEmail = userEmail,
+                                        userDisplayName = userDisplayName,
+                                        userPhotoUrl = userPhotoUrl,
+                                        onSignInWithGoogle = triggerGoogleSignIn,
+                                        onReferApp = { showReferDialog = true },
+                                        currentPlanLabel = billingEntitlement.statusTitle,
+                                        onOpenPlans = { subScreen = SubScreen.Plans },
+                                    )
+                                }
+                            }
+                        }
 
                         MainTab.BILLS -> BillsScreen(
                             invoicesState = invoicesState,
@@ -558,7 +777,59 @@ fun KhataBillApp(
                             onScanSampleBillForProfile = { uri ->
                                 viewModel.extractBusinessProfileFromSampleBill(context, uri)
                             },
+                            billingEntitlement = billingEntitlement,
+                            billingConnectionStatus = billingConnectionStatus,
+                            playBillingStatusMessage = playBillingStatusMessage,
+                            monthlyPlans = monthlyPlans,
+                            yearlyPlans = yearlyPlans,
+                            openTestModeSignal = openTestModeSignal,
+                            teamMembers = teamMembers,
+                            sharedWorkspaces = sharedWorkspaces,
+                            activeWorkspaceOwnerId = activeWorkspaceOwnerId,
+                            signedInUserId = currentUserId,
+                            isWorkspaceOwner = viewModel.isWorkspaceOwner,
+                            onSwitchWorkspace = { ownerId ->
+                                activeWorkspaceOwnerId = ownerId.ifBlank { currentUserId }
+                            },
+                            onPurchasePlan = { plan ->
+                                viewModel.purchasePlaySubscription(context.findActivity(), plan)
+                            },
+                            onRestorePurchases = {
+                                viewModel.restorePlayPurchases()
+                            },
+                            onSimulateTestPlan = { tier, cycle ->
+                                viewModel.simulateTestSubscription(tier, cycle)
+                            },
+                            onResetToFreePlan = {
+                                viewModel.resetSubscriptionToFree()
+                            },
+                            onAddTeamMember = { name, email, mobile, role ->
+                                viewModel.saveTeamMember(name, email, mobile, role)
+                            },
+                            onDeleteTeamMember = { member ->
+                                viewModel.deleteTeamMember(member)
+                            },
+                            appSubscriptionSettings = appSubscriptionSettings,
+                            isAppAdmin = viewModel.isAppAdmin,
+                            onOpenAdminPanel = {
+                                if (viewModel.isAppAdmin && isCloudSignedIn) {
+                                    subScreen = SubScreen.AdminPanel
+                                }
+                            },
+                            onCompleteQuickProfile = { firm, mob ->
+                                viewModel.completeQuickBusinessProfile(firm, mob)
+                            },
+                            onDeleteAccount = {
+                                viewModel.deleteAccountAndData {
+                                    signOut(
+                                        credentialManager = credentialManager,
+                                        scope = scope,
+                                        onSignOutComplete = onAuthStateUpdated,
+                                    )
+                                }
+                            },
                         )
+                    }
                     }
                 }
             }
@@ -630,4 +901,10 @@ fun KhataBillApp(
             onShowMessage = viewModel::showMessage,
         )
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

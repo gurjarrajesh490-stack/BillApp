@@ -136,9 +136,42 @@ data class BusinessProfile(
     val logoBase64: String = "",
     val signatureBase64: String = "",
     val invoiceTemplate: String = InvoiceTemplate.CLASSIC_GST.name,
+    val accountMode: String = AccountMode.SINGLE_USER.name,
+    val subscriptionStatus: String = SubscriptionStatus.TRIAL.name,
+    val trialStartMillis: Long = 0L,
+    val trialEndMillis: Long = 0L,
+    val subscriptionExpiresMillis: Long = 0L,
+    val autoPayEnabled: Boolean = false,
+    val phonePeUpiId: String = "",
+    val mandateReferenceId: String = "",
+    val paymentMode: String = SubscriptionPaymentMode.PHONEPE_AUTOPAY.name,
+    val memberEmails: List<String> = emptyList(),
+    val uid: String = "",
+    val displayName: String = "",
+    val firmName: String = "",
+    val mobileNumber: String = "",
+    val currentPlan: String = "free",
+    val planStatus: String = "free",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
+    @ServerTimestamp val lastActive: Timestamp? = null,
 ) {
+    fun effectiveFirmName(): String {
+        val f = firmName.trim()
+        if (f.isNotBlank() && !f.equals("My Business", ignoreCase = true)) return f
+        val c = companyName.trim()
+        return if (c.equals("My Business", ignoreCase = true)) "" else c
+    }
+
+    fun effectiveMobileNumber(): String =
+        mobileNumber.trim().ifBlank { mobile.trim() }
+
+    fun needsQuickProfileCompletion(): Boolean {
+        val hasFirm = effectiveFirmName().isNotBlank()
+        val hasMobile = IndianMobileHelper.extractTenDigits(effectiveMobileNumber()).length == 10
+        return !hasFirm || !hasMobile
+    }
+
     companion object {
         const val DEFAULT_DECLARATION =
             "We declare that this invoice shows the actual price of the goods described and that all particulars are true and correct."

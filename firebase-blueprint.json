@@ -184,12 +184,102 @@
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
       },
       "required": ["userId", "vehicleNumber", "createdAt", "updatedAt"]
+    },
+    "SubscriptionPlanConfig": {
+      "title": "SubscriptionPlanConfig",
+      "description": "Global admin-managed pricing fees, 3-day free trial duration, and PhonePe monthly AutoPay settings.",
+      "type": "object",
+      "properties": {
+        "singleUserMonthlyFee": { "type": "number" },
+        "multiUserMonthlyFee": { "type": "number" },
+        "extraUserMonthlyFee": { "type": "number" },
+        "multiUserIncludedSeats": { "type": "integer" },
+        "freeTrialDays": { "type": "integer" },
+        "billingCycleDays": { "type": "integer" },
+        "paymentModeLabel": { "type": "string" },
+        "phonePePayeeUpiId": { "type": "string" },
+        "phonePePayeeName": { "type": "string" },
+        "phonePeMandateUrl": { "type": "string" },
+        "supportMobile": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["singleUserMonthlyFee", "multiUserMonthlyFee", "extraUserMonthlyFee", "multiUserIncludedSeats", "freeTrialDays", "billingCycleDays", "updatedAt"]
+    },
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Staff user invited into a multi-user business workspace.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "mobile": { "type": "string" },
+        "role": { "type": "string", "enum": ["MANAGER", "BILLING_STAFF", "VIEWER"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "email", "role", "active", "createdAt", "updatedAt"]
+    },
+    "WorkspaceLink": {
+      "title": "WorkspaceLink",
+      "description": "Discovery link mapping an invited staff member's verified Google email to an owner's shared workspace.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "ownerCompanyName": { "type": "string" },
+        "ownerEmail": { "type": "string" },
+        "memberEmail": { "type": "string" },
+        "memberName": { "type": "string" },
+        "role": { "type": "string", "enum": ["MANAGER", "BILLING_STAFF", "VIEWER"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "ownerCompanyName", "memberEmail", "role", "active", "createdAt", "updatedAt"]
+    },
+    "SubscriptionMandateRequest": {
+      "title": "SubscriptionMandateRequest",
+      "description": "PhonePe monthly AutoPay mandate / payment verification request submitted by a user and reviewed by App Admin.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "companyName": { "type": "string" },
+        "accountMode": { "type": "string", "enum": ["SINGLE_USER", "MULTI_USER"] },
+        "teamUserCount": { "type": "integer" },
+        "monthlyAmount": { "type": "number" },
+        "paymentMode": { "type": "string", "enum": ["PHONEPE_AUTOPAY"] },
+        "phonePeUpiId": { "type": "string" },
+        "mandateReferenceId": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "billingCycleDays": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "accountMode", "teamUserCount", "monthlyAmount", "paymentMode", "mandateReferenceId", "status", "billingCycleDays", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
+    "/app_settings/subscription_config": {
+      "schema": { "$ref": "#/entities/SubscriptionPlanConfig" },
+      "description": "Global admin-controlled plan fees, 3-day free trial, and PhonePe monthly AutoPay configuration."
+    },
+    "/workspace_links/{linkId}": {
+      "schema": { "$ref": "#/entities/WorkspaceLink" },
+      "description": "Shared workspace invites linking invited team member emails to owner workspaces."
+    },
+    "/subscription_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/SubscriptionMandateRequest" },
+      "description": "PhonePe monthly AutoPay mandate submission & admin approval records."
+    },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/BusinessProfile" },
-      "description": "Owner-scoped business profile, GSTIN, bank details, and invoice numbering."
+      "description": "Owner-scoped business profile, GSTIN, bank details, invoice numbering, and subscription state."
+    },
+    "/users/{userId}/team_members/{memberId}": {
+      "schema": { "$ref": "#/entities/TeamMember" },
+      "description": "Owner-managed staff accounts in multi-user mode."
     },
     "/users/{userId}/parties/{partyId}": {
       "schema": { "$ref": "#/entities/Party" },

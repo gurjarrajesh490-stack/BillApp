@@ -1,8 +1,11 @@
 package com.example.data
 
 import android.content.Context
+import com.example.model.AccountMode
+import com.example.model.AppSubscriptionSettings
 import com.example.model.BillType
 import com.example.model.BusinessProfile
+import com.example.model.IndianMobileHelper
 import com.example.model.InventoryItem
 import com.example.model.Invoice
 import com.example.model.InvoiceLineItem
@@ -11,19 +14,29 @@ import com.example.model.InvoiceTemplate
 import com.example.model.Party
 import com.example.model.PartyType
 import com.example.model.PaymentStatus
+import com.example.model.RegisteredUserEntry
 import com.example.model.SavedShippingAddress
 import com.example.model.SavedVehicle
 import com.example.model.StockMovement
 import com.example.model.StockMovementType
+import com.example.model.SubscriptionMandateRequest
+import com.example.model.SubscriptionPaymentMode
+import com.example.model.SubscriptionPlanConfig
+import com.example.model.SubscriptionStatus
+import com.example.model.TeamMember
+import com.example.model.TeamRole
+import com.example.model.WorkspaceLink
 import com.example.util.BackupRestoreManager
 import com.example.util.BillingBackupBundle
 import com.example.util.IndianGstCalculator
 import com.example.util.RestoreSummary
+import com.example.util.SubscriptionCalculator
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -50,6 +63,10 @@ class LocalBillingStore(context: Context) : BillingDataStore {
     private val _movements = MutableStateFlow<List<StockMovement>>(emptyList())
     private val _shippingAddresses = MutableStateFlow<List<SavedShippingAddress>>(emptyList())
     private val _vehicles = MutableStateFlow<List<SavedVehicle>>(emptyList())
+    private val _subscriptionConfig = MutableStateFlow(SubscriptionPlanConfig())
+    private val _appSubscriptionSettings = MutableStateFlow(AppSubscriptionSettings())
+    private val _teamMembers = MutableStateFlow<List<TeamMember>>(emptyList())
+    private val _subscriptionRequests = MutableStateFlow<List<SubscriptionMandateRequest>>(emptyList())
 
     @Volatile
     private var pendingOfflineWrites: Boolean = false
@@ -68,6 +85,13 @@ class LocalBillingStore(context: Context) : BillingDataStore {
     override fun observeStockMovements(userId: String): Flow<List<StockMovement>> = _movements.asStateFlow()
     override fun observeShippingAddresses(userId: String): Flow<List<SavedShippingAddress>> = _shippingAddresses.asStateFlow()
     override fun observeVehicles(userId: String): Flow<List<SavedVehicle>> = _vehicles.asStateFlow()
+    override fun observeSubscriptionConfig(): Flow<SubscriptionPlanConfig> = _subscriptionConfig.asStateFlow()
+    override fun observeAppSubscriptionSettings(): Flow<AppSubscriptionSettings> = _appSubscriptionSettings.asStateFlow()
+    override fun observeAllRegisteredUsers(): Flow<List<RegisteredUserEntry>> = flowOf(emptyList())
+    override fun observeTeamMembers(userId: String): Flow<List<TeamMember>> = _teamMembers.asStateFlow()
+    override fun observeSharedWorkspaces(memberEmail: String): Flow<List<WorkspaceLink>> = flowOf(emptyList())
+    override fun observeSubscriptionRequests(userId: String, isAdmin: Boolean): Flow<List<SubscriptionMandateRequest>> =
+        _subscriptionRequests.asStateFlow()
 
     fun hasPendingOfflineWrites(): Boolean = pendingOfflineWrites && hasAnyLocalData()
 
@@ -180,6 +204,226 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                 persistToDisk()
             }
         }
+
+    override suspend fun syncUserSessionProfile(
+        userId: String,
+        email: String,
+        displayName: String,
+        currentPlan: String,
+        planStatus: String,
+    ): Result<Unit> = mutex.withLock {
+        runCatching {
+            val now = Timestamp.now()
+            val cur = _profile.value ?: BusinessProfile(id = userId, userId = userId, companyName = "My Business")
+            _profile.value = cur.copy(
+                uid = userId,
+                email = cur.email.ifBlank { email.trim() },
+                displayName = displayName.trim().ifBlank { cur.displayName },
+                currentPlan = currentPlan,
+                planStatus = planStatus,
+                lastActive = now,
+                updatedAt = now,
+            )
+            persistToDisk()
+        }
+    }
+
+    override suspend fun completeQuickBusinessProfile(
+        userId: String,
+        firmName: String,
+        mobileNumber: String,
+        email: String,
+        displayName: String,
+    ): Result<Unit> = mutex.withLock {
+        runCatching {
+            val cleanFirm = firmName.trim().take(150)
+            require(cleanFirm.isNotBlank()) { "Please enter your Firm / Company Name." }
+            val ten = IndianMobileHelper.extractTenDigits(mobileNumber)
+            require(ten.length == 10) { "Please enter a valid 10-digit Indian mobile number." }
+            val now = Timestamp.now()
+            val cur = _profile.value ?: BusinessProfile(id = userId, userId = userId, createdAt = now)
+            _profile.value = cur.copy(
+                uid = userId,
+                companyName = cleanFirm,
+                firmName = cleanFirm,
+                mobile = ten,
+                mobileNumber = "+91 $ten",
+                email = cur.email.ifBlank { email.trim() },
+                displayName = displayName.trim().ifBlank { cur.displayName },
+                lastActive = now,
+                updatedAt = now,
+            )
+            markOfflineDirtyIfNeeded(userId)
+            persistToDisk()
+        }
+    }
+
+    override suspend fun saveAppSubscriptionSettings(settings: AppSubscriptionSettings): Result<Unit> =
+        mutex.withLock {
+            runCatching {
+                _appSubscriptionSettings.value = settings.copy(updatedAt = Timestamp.now())
+            }
+        }
+
+    override suspend fun ensureTrialInitialized(userId: String, freeTrialDays: Int): Result<Unit> =
+        mutex.withLock {
+            runCatching {
+                val now = Timestamp.now()
+                val nowMs = System.currentTimeMillis()
+                val days = freeTrialDays.coerceIn(1, 30)
+                val cur = _profile.value
+                if (cur == null) {
+                    _profile.value = BusinessProfile(
+                        id = userId,
+                        userId = userId,
+                        companyName = "My Business",
+                        accountMode = AccountMode.SINGLE_USER.name,
+                        subscriptionStatus = SubscriptionStatus.TRIAL.name,
+                        trialStartMillis = nowMs,
+                        trialEndMillis = nowMs + days * SubscriptionCalculator.MILLIS_PER_DAY,
+                        paymentMode = SubscriptionPaymentMode.PHONEPE_AUTOPAY.name,
+                        createdAt = now,
+                        updatedAt = now,
+                    )
+                    persistToDisk()
+                } else if (cur.trialStartMillis == 0L || cur.trialEndMillis == 0L) {
+                    _profile.value = cur.copy(
+                        trialStartMillis = cur.trialStartMillis.takeIf { it > 0L } ?: nowMs,
+                        trialEndMillis = cur.trialEndMillis.takeIf { it > 0L }
+                            ?: (nowMs + days * SubscriptionCalculator.MILLIS_PER_DAY),
+                        paymentMode = SubscriptionPaymentMode.PHONEPE_AUTOPAY.name,
+                        updatedAt = now,
+                    )
+                    persistToDisk()
+                }
+            }
+        }
+
+    override suspend fun updateAccountMode(userId: String, accountMode: AccountMode): Result<Unit> =
+        mutex.withLock {
+            runCatching {
+                val now = Timestamp.now()
+                val cur = _profile.value ?: BusinessProfile(id = userId, userId = userId, companyName = "My Business")
+                _profile.value = cur.copy(accountMode = accountMode.name, updatedAt = now)
+                markOfflineDirtyIfNeeded(userId)
+                persistToDisk()
+            }
+        }
+
+    override suspend fun saveSubscriptionConfig(config: SubscriptionPlanConfig): Result<Unit> =
+        mutex.withLock {
+            runCatching {
+                require(SubscriptionCalculator.isValidHttpsUrl(config.phonePeMandateUrl)) {
+                    "PhonePe AutoPay Mandate URL must start with https://"
+                }
+                _subscriptionConfig.value = config.copy(updatedAt = Timestamp.now())
+            }
+        }
+
+    override suspend fun saveTeamMember(
+        ownerUid: String,
+        ownerCompanyName: String,
+        ownerEmail: String,
+        member: TeamMember,
+    ): Result<Unit> = mutex.withLock {
+        runCatching {
+            val cleanName = member.name.trim().take(120)
+            val cleanEmail = member.email.trim().lowercase(Locale.US).take(150)
+            require(cleanName.isNotEmpty()) { "Team member name is required." }
+            require(SubscriptionCalculator.isValidEmail(cleanEmail)) { "Enter a valid Google email address." }
+            val now = Timestamp.now()
+            val list = _teamMembers.value.toMutableList()
+            val id = member.id.ifBlank { newId() }
+            val idx = list.indexOfFirst { it.id == id }
+            val saved = member.copy(
+                id = id,
+                userId = ownerUid,
+                name = cleanName,
+                email = cleanEmail,
+                mobile = member.mobile.trim().take(30),
+                role = TeamRole.fromRaw(member.role).name,
+                createdAt = if (idx >= 0) list[idx].createdAt ?: now else now,
+                updatedAt = now,
+            )
+            if (idx >= 0) list[idx] = saved else list.add(0, saved)
+            _teamMembers.value = list
+            val activeEmails = list.filter { it.active }.map { it.email }.distinct().take(20)
+            val cur = _profile.value ?: BusinessProfile(id = ownerUid, userId = ownerUid, companyName = "My Business")
+            _profile.value = cur.copy(
+                accountMode = AccountMode.MULTI_USER.name,
+                memberEmails = activeEmails,
+                updatedAt = now,
+            )
+            persistToDisk()
+        }
+    }
+
+    override suspend fun deleteTeamMember(ownerUid: String, member: TeamMember): Result<Unit> =
+        mutex.withLock {
+            runCatching {
+                val updated = _teamMembers.value.filterNot { it.id == member.id }
+                _teamMembers.value = updated
+                val activeEmails = updated.filter { it.active }.map { it.email }.distinct().take(20)
+                _profile.value = _profile.value?.copy(
+                    memberEmails = activeEmails,
+                    accountMode = if (activeEmails.isEmpty()) AccountMode.SINGLE_USER.name else AccountMode.MULTI_USER.name,
+                    updatedAt = Timestamp.now(),
+                )
+                persistToDisk()
+            }
+        }
+
+    override suspend fun submitSubscriptionMandateRequest(request: SubscriptionMandateRequest): Result<Unit> =
+        mutex.withLock {
+            runCatching {
+                val mandateRef = request.mandateReferenceId.trim().take(100)
+                require(mandateRef.length >= 4) { "Please enter your PhonePe Transaction / Mandate Reference ID." }
+                val now = Timestamp.now()
+                val saved = request.copy(
+                    id = request.id.ifBlank { newId() },
+                    mandateReferenceId = mandateRef,
+                    status = "PENDING",
+                    createdAt = now,
+                    updatedAt = now,
+                )
+                _subscriptionRequests.value = listOf(saved) + _subscriptionRequests.value
+                val cur = _profile.value ?: BusinessProfile(id = request.userId, userId = request.userId, companyName = "My Business")
+                _profile.value = cur.copy(
+                    accountMode = AccountMode.fromRaw(request.accountMode).name,
+                    subscriptionStatus = SubscriptionStatus.PENDING_MANDATE.name,
+                    phonePeUpiId = request.phonePeUpiId.trim().take(100),
+                    mandateReferenceId = mandateRef,
+                    updatedAt = now,
+                )
+                persistToDisk()
+            }
+        }
+
+    override suspend fun reviewSubscriptionMandateRequest(
+        request: SubscriptionMandateRequest,
+        approve: Boolean,
+    ): Result<Unit> = mutex.withLock {
+        runCatching {
+            val now = Timestamp.now()
+            val newStatus = if (approve) "APPROVED" else "REJECTED"
+            _subscriptionRequests.value = _subscriptionRequests.value.map {
+                if (it.id == request.id) it.copy(status = newStatus, updatedAt = now) else it
+            }
+            if (approve) {
+                val cycleDays = request.billingCycleDays.coerceIn(7, 365)
+                val expiresMs = System.currentTimeMillis() + cycleDays * SubscriptionCalculator.MILLIS_PER_DAY
+                _profile.value = (_profile.value ?: BusinessProfile()).copy(
+                    subscriptionStatus = SubscriptionStatus.ACTIVE.name,
+                    subscriptionExpiresMillis = expiresMs,
+                    autoPayEnabled = true,
+                    mandateReferenceId = request.mandateReferenceId,
+                    accountMode = AccountMode.fromRaw(request.accountMode).name,
+                    updatedAt = now,
+                )
+                persistToDisk()
+            }
+        }
+    }
 
     override suspend fun saveParty(userId: String, party: Party): Result<Unit> =
         mutex.withLock {
@@ -1108,6 +1352,22 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                 tmp.renameTo(storeFile)
             }
         }
+    }
+
+    override suspend fun deleteAccountData(userId: String): Result<Unit> = runCatching {
+        _profile.value = null
+        _parties.value = emptyList()
+        _inventory.value = emptyList()
+        _invoices.value = emptyList()
+        _movements.value = emptyList()
+        _shippingAddresses.value = emptyList()
+        _vehicles.value = emptyList()
+        pendingOfflineWrites = false
+        lastSyncedUid = ""
+        withContext(Dispatchers.IO) {
+            runCatching { storeFile.delete() }
+        }
+        Unit
     }
 
     private fun newId(): String = UUID.randomUUID().toString().replace("-", "").take(20)

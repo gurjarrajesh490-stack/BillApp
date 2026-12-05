@@ -1,13 +1,20 @@
 package com.example.data
 
+import com.example.model.AccountMode
+import com.example.model.AppSubscriptionSettings
 import com.example.model.BusinessProfile
 import com.example.model.InventoryItem
 import com.example.model.Invoice
 import com.example.model.Party
 import com.example.model.PaymentStatus
+import com.example.model.RegisteredUserEntry
 import com.example.model.SavedShippingAddress
 import com.example.model.SavedVehicle
 import com.example.model.StockMovement
+import com.example.model.SubscriptionMandateRequest
+import com.example.model.SubscriptionPlanConfig
+import com.example.model.TeamMember
+import com.example.model.WorkspaceLink
 import com.example.util.BillingBackupBundle
 import com.example.util.RestoreSummary
 import kotlinx.coroutines.flow.Flow
@@ -79,8 +86,72 @@ class SyncedBillingDataStore(
             }
         }
 
+    override fun observeSubscriptionConfig(): Flow<SubscriptionPlanConfig> =
+        cloud.observeSubscriptionConfig()
+
+    override fun observeAppSubscriptionSettings(): Flow<AppSubscriptionSettings> =
+        cloud.observeAppSubscriptionSettings()
+
+    override fun observeAllRegisteredUsers(): Flow<List<RegisteredUserEntry>> =
+        cloud.observeAllRegisteredUsers()
+
+    override fun observeTeamMembers(userId: String): Flow<List<TeamMember>> =
+        cloud.observeTeamMembers(userId)
+
+    override fun observeSharedWorkspaces(memberEmail: String): Flow<List<WorkspaceLink>> =
+        cloud.observeSharedWorkspaces(memberEmail)
+
+    override fun observeSubscriptionRequests(userId: String, isAdmin: Boolean): Flow<List<SubscriptionMandateRequest>> =
+        cloud.observeSubscriptionRequests(userId, isAdmin)
+
     override suspend fun saveProfile(userId: String, profile: BusinessProfile): Result<Unit> =
         cloud.saveProfile(userId, profile)
+
+    override suspend fun syncUserSessionProfile(
+        userId: String,
+        email: String,
+        displayName: String,
+        currentPlan: String,
+        planStatus: String,
+    ): Result<Unit> = cloud.syncUserSessionProfile(userId, email, displayName, currentPlan, planStatus)
+
+    override suspend fun completeQuickBusinessProfile(
+        userId: String,
+        firmName: String,
+        mobileNumber: String,
+        email: String,
+        displayName: String,
+    ): Result<Unit> = cloud.completeQuickBusinessProfile(userId, firmName, mobileNumber, email, displayName)
+
+    override suspend fun saveAppSubscriptionSettings(settings: AppSubscriptionSettings): Result<Unit> =
+        cloud.saveAppSubscriptionSettings(settings)
+
+    override suspend fun ensureTrialInitialized(userId: String, freeTrialDays: Int): Result<Unit> =
+        cloud.ensureTrialInitialized(userId, freeTrialDays)
+
+    override suspend fun updateAccountMode(userId: String, accountMode: AccountMode): Result<Unit> =
+        cloud.updateAccountMode(userId, accountMode)
+
+    override suspend fun saveSubscriptionConfig(config: SubscriptionPlanConfig): Result<Unit> =
+        cloud.saveSubscriptionConfig(config)
+
+    override suspend fun saveTeamMember(
+        ownerUid: String,
+        ownerCompanyName: String,
+        ownerEmail: String,
+        member: TeamMember,
+    ): Result<Unit> = cloud.saveTeamMember(ownerUid, ownerCompanyName, ownerEmail, member)
+
+    override suspend fun deleteTeamMember(ownerUid: String, member: TeamMember): Result<Unit> =
+        cloud.deleteTeamMember(ownerUid, member)
+
+    override suspend fun submitSubscriptionMandateRequest(request: SubscriptionMandateRequest): Result<Unit> =
+        cloud.submitSubscriptionMandateRequest(request)
+
+    override suspend fun reviewSubscriptionMandateRequest(
+        request: SubscriptionMandateRequest,
+        approve: Boolean,
+    ): Result<Unit> = cloud.reviewSubscriptionMandateRequest(request, approve)
 
     override suspend fun saveParty(userId: String, party: Party): Result<Unit> =
         cloud.saveParty(userId, party)
@@ -245,6 +316,12 @@ class SyncedBillingDataStore(
             local.deleteStockMovements(userId, movementIds)
             local.markOfflineWritesSynced(userId)
         }
+        return cloudResult
+    }
+
+    override suspend fun deleteAccountData(userId: String): Result<Unit> {
+        val cloudResult = cloud.deleteAccountData(userId)
+        local.deleteAccountData(userId)
         return cloudResult
     }
 

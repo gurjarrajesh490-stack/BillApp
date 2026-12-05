@@ -10,10 +10,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import com.example.data.LocalBillingStore
+import androidx.compose.ui.platform.LocalContext
+import androidx.credentials.CredentialManager
 import com.example.firebase.configureAppCheck
+import com.example.firebase.onGoogleSignInClicked
 import com.example.ui.KhataBillApp
+import com.example.ui.screens.GoogleLoginGateScreen
 import com.example.ui.theme.KhataBillTheme
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -38,8 +42,13 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun AppContent() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
     val firebaseAuth = remember { runCatching { Firebase.auth }.getOrNull() }
     var currentUser by remember { mutableStateOf(firebaseAuth?.currentUser) }
+    var isSigningIn by remember { mutableStateOf(false) }
+    var loginError by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(firebaseAuth) {
         if (firebaseAuth == null) {
@@ -47,6 +56,10 @@ private fun AppContent() {
         } else {
             val listener = FirebaseAuth.AuthStateListener { auth ->
                 currentUser = auth.currentUser
+                if (auth.currentUser != null) {
+                    loginError = null
+                    isSigningIn = false
+                }
             }
             firebaseAuth.addAuthStateListener(listener)
             onDispose { firebaseAuth.removeAuthStateListener(listener) }
@@ -54,24 +67,52 @@ private fun AppContent() {
     }
 
     val user = currentUser
-    val activeUserId = user?.uid ?: LocalBillingStore.OFFLINE_USER_ID
-    val isCloudSignedIn = user != null
-    val resolvedPhotoUrl = user?.photoUrl?.toString()?.takeIf { it.isNotBlank() }
-        ?: user?.providerData?.firstNotNullOfOrNull { info ->
+    if (user == null) {
+        GoogleLoginGateScreen(
+            isSigningIn = isSigningIn,
+            errorMessage = loginError,
+            onLoginWithGoogle = {
+                if (!isSigningIn) {
+                    isSigningIn = true
+                    loginError = null
+                    onGoogleSignInClicked(
+                        context = context,
+                        credentialManager = credentialManager,
+                        onAuthSuccess = {
+                            isSigningIn = false
+                            loginError = null
+                            currentUser = firebaseAuth?.currentUser
+                        },
+                        onAuthError = { msg ->
+                            isSigningIn = false
+                            loginError = msg
+                        },
+                        scope = scope,
+                        onAuthCancelled = {
+                            isSigningIn = false
+                        },
+                    )
+                }
+            },
+        )
+        return
+    }
+
+    val activeUserId = user.uid
+    val resolvedPhotoUrl = user.photoUrl?.toString()?.takeIf { it.isNotBlank() }
+        ?: user.providerData.firstNotNullOfOrNull { info ->
             info.photoUrl?.toString()?.takeIf { it.isNotBlank() }
         }.orEmpty()
-    val resolvedDisplayName = user?.displayName?.takeIf { it.isNotBlank() }
-        ?: user?.providerData?.firstNotNullOfOrNull { info ->
+    val resolvedDisplayName = user.displayName?.takeIf { it.isNotBlank() }
+        ?: user.providerData.firstNotNullOfOrNull { info ->
             info.displayName?.takeIf { it.isNotBlank() }
         }.orEmpty()
 
-    // Seamless offline-first launch: works immediately offline without forcing login;
-    // when signed in with Google, switches to Firebase Firestore Cloud Sync automatically.
     key(activeUserId) {
         KhataBillApp(
             currentUserId = activeUserId,
-            isCloudSignedIn = isCloudSignedIn,
-            userEmail = user?.email.orEmpty(),
+            isCloudSignedIn = true,
+            userEmail = user.email.orEmpty(),
             userDisplayName = resolvedDisplayName,
             userPhotoUrl = resolvedPhotoUrl,
             onAuthStateUpdated = { currentUser = firebaseAuth?.currentUser },

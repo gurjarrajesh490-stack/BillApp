@@ -4,25 +4,39 @@ import android.content.Context
 import com.example.R
 import com.example.firebase.OperationType
 import com.example.firebase.handleFirestoreError
+import com.example.model.AccountMode
+import com.example.model.AppSubscriptionSettings
 import com.example.model.BillType
 import com.example.model.BusinessProfile
+import com.example.model.IndianMobileHelper
 import com.example.model.InventoryItem
 import com.example.model.Invoice
 import com.example.model.InvoiceLineItem
 import com.example.model.InvoiceSource
 import com.example.model.InvoiceTemplate
+import com.example.model.OFFER_MODE_OFFER
+import com.example.model.OFFER_MODE_STANDARD
 import com.example.model.Party
 import com.example.model.PartyType
 import com.example.model.PaymentStatus
+import com.example.model.RegisteredUserEntry
 import com.example.model.SavedShippingAddress
 import com.example.model.SavedVehicle
 import com.example.model.StockMovement
 import com.example.model.StockMovementType
+import com.example.model.SubscriptionMandateRequest
+import com.example.model.SubscriptionPaymentMode
+import com.example.model.SubscriptionPlanConfig
+import com.example.model.SubscriptionStatus
 import com.example.model.TaxType
+import com.example.model.TeamMember
+import com.example.model.TeamRole
+import com.example.model.WorkspaceLink
 import com.example.util.BackupRestoreManager
 import com.example.util.BillingBackupBundle
 import com.example.util.IndianGstCalculator
 import com.example.util.RestoreSummary
+import com.example.util.SubscriptionCalculator
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -51,12 +65,25 @@ class KhataBillRepository(
         ),
     )
 
-    private fun requireUserId(expectedUserId: String? = null): String {
-        val uid = auth.currentUser?.uid
+    private fun requireAuthenticatedUid(): String =
+        auth.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
-        if (expectedUserId != null) {
-            check(uid == expectedUserId) { "Signed-in user changed; refusing cross-user operation." }
+
+    /**
+     * Resolves the active workspace owner UID. Supports both personal workspaces (`uid == expectedUserId`)
+     * and invited multi-user team workspaces (server-side verified by Firestore `canAccessWorkspace`).
+     */
+    private fun requireUserId(expectedUserId: String? = null): String {
+        val signedInUid = requireAuthenticatedUid()
+        if (!expectedUserId.isNullOrBlank()) {
+            return expectedUserId.trim()
         }
+        return signedInUid
+    }
+
+    private fun requireOwnUserId(expectedUserId: String): String {
+        val uid = requireAuthenticatedUid()
+        check(uid == expectedUserId) { "Only the workspace owner can perform this action." }
         return uid
     }
 
@@ -67,6 +94,11 @@ class KhataBillRepository(
     private fun movementsCol(uid: String) = userDoc(uid).collection("stock_movements")
     private fun shippingAddressesCol(uid: String) = userDoc(uid).collection("shipping_addresses")
     private fun vehiclesCol(uid: String) = userDoc(uid).collection("vehicles")
+    private fun teamMembersCol(uid: String) = userDoc(uid).collection("team_members")
+    private fun subscriptionConfigDoc() = db.collection("app_settings").document("subscription_config")
+    private fun appSubscriptionSettingsDoc() = db.collection("app_config").document("subscription_settings")
+    private fun workspaceLinksCol() = db.collection("workspace_links")
+    private fun subscriptionRequestsCol() = db.collection("subscription_requests")
 
     // --- REALTIME SNAPSHOT OBSERVERS ---
 
@@ -255,13 +287,169 @@ class KhataBillRepository(
         }
     }
 
+    override fun observeSubscriptionConfig(): Flow<SubscriptionPlanConfig> = flow {
+        val uid = requireAuthenticatedUid()
+        val path = "app_settings/subscription_config"
+        emitAll(
+            subscriptionConfigDoc()
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) {
+                        snap.toObject(SubscriptionPlanConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?: SubscriptionPlanConfig()
+                    } else {
+                        SubscriptionPlanConfig()
+                    }
+                }
+                .catch { error ->
+                    logStreamError(error, OperationType.GET, path, uid)
+                    emit(SubscriptionPlanConfig())
+                },
+        )
+    }
+
+    override fun observeAppSubscriptionSettings(): Flow<AppSubscriptionSettings> = flow {
+        val uid = requireAuthenticatedUid()
+        val path = "app_config/subscription_settings"
+        emitAll(
+            appSubscriptionSettingsDoc()
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) {
+                        snap.toObject(AppSubscriptionSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?: AppSubscriptionSettings()
+                    } else {
+                        AppSubscriptionSettings()
+                    }
+                }
+                .catch { error ->
+                    logStreamError(error, OperationType.GET, path, uid)
+                    emit(AppSubscriptionSettings())
+                },
+        )
+    }
+
+    override fun observeAllRegisteredUsers(): Flow<List<RegisteredUserEntry>> = flow {
+        val uid = requireAuthenticatedUid()
+        val email = auth.currentUser?.email.orEmpty()
+        if (!SubscriptionCalculator.isAppAdminEmail(email)) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "users"
+        emitAll(
+            db.collection("users")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        val data = doc.data ?: return@mapNotNull null
+                        val firm = (data["firmName"] as? String)?.trim().orEmpty()
+                            .ifBlank { (data["companyName"] as? String)?.trim().orEmpty() }
+                        val mobile = (data["mobileNumber"] as? String)?.trim().orEmpty()
+                            .ifBlank { (data["mobile"] as? String)?.trim().orEmpty() }
+                        val plan = (data["currentPlan"] as? String)?.trim().orEmpty().ifBlank { "free" }
+                        val status = (data["planStatus"] as? String)?.trim().orEmpty().ifBlank {
+                            if (plan != "free") "active" else "free"
+                        }
+                        RegisteredUserEntry(
+                            uid = (data["uid"] as? String)?.ifBlank { doc.id } ?: doc.id,
+                            email = (data["email"] as? String)?.trim().orEmpty(),
+                            displayName = (data["displayName"] as? String)?.trim().orEmpty(),
+                            firmName = firm,
+                            mobileNumber = mobile,
+                            currentPlan = plan,
+                            planStatus = status,
+                            createdAt = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE),
+                            lastActive = doc.getTimestamp("lastActive", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                                ?: doc.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE),
+                        )
+                    }.sortedByDescending { it.lastActive?.seconds ?: it.createdAt?.seconds ?: 0L }
+                }
+                .catch { error ->
+                    logStreamError(error, OperationType.LIST, path, uid)
+                    emit(emptyList())
+                },
+        )
+    }
+
+    override fun observeTeamMembers(userId: String): Flow<List<TeamMember>> = flow {
+        val uid = requireUserId(userId)
+        val path = "users/$uid/team_members"
+        emitAll(
+            teamMembersCol(uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        doc.toObject(TeamMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }
+                }
+                .catch { error ->
+                    logStreamError(error, OperationType.LIST, path, uid)
+                    throw error
+                },
+        )
+    }
+
+    override fun observeSharedWorkspaces(memberEmail: String): Flow<List<WorkspaceLink>> = flow {
+        val uid = requireAuthenticatedUid()
+        val cleanEmail = memberEmail.trim().lowercase(Locale.US)
+        if (cleanEmail.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "workspace_links"
+        emitAll(
+            workspaceLinksCol()
+                .whereEqualTo("memberEmail", cleanEmail)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        doc.toObject(WorkspaceLink::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }.filter { it.active && it.ownerUid.isNotBlank() && it.ownerUid != uid }
+                }
+                .catch { error ->
+                    logStreamError(error, OperationType.LIST, path, uid)
+                    emit(emptyList())
+                },
+        )
+    }
+
+    override fun observeSubscriptionRequests(userId: String, isAdmin: Boolean): Flow<List<SubscriptionMandateRequest>> = flow {
+        val uid = requireAuthenticatedUid()
+        val path = "subscription_requests"
+        val query = if (isAdmin) {
+            subscriptionRequestsCol().orderBy("createdAt", Query.Direction.DESCENDING).limit(100)
+        } else {
+            subscriptionRequestsCol().whereEqualTo("userId", uid)
+        }
+        emitAll(
+            query
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        doc.toObject(SubscriptionMandateRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }.sortedByDescending { it.createdAt?.seconds ?: 0L }
+                }
+                .catch { error ->
+                    logStreamError(error, OperationType.LIST, path, uid)
+                    emit(emptyList())
+                },
+        )
+    }
+
     // --- BUSINESS PROFILE ---
 
     override suspend fun saveProfile(userId: String, profile: BusinessProfile): Result<Unit> {
         val path = "users/$userId"
         return try {
-            val uid = requireUserId(userId)
+            val uid = requireOwnUserId(userId)
             val company = profile.companyName.trim().ifBlank { "My Business" }.take(150)
+            val firmMirror = profile.firmName.trim().ifBlank {
+                if (company.equals("My Business", ignoreCase = true)) "" else company
+            }.take(150)
+            val mobileClean = profile.mobile.trim().take(30)
+            val mobileMirror = profile.mobileNumber.trim().ifBlank { mobileClean }.take(30)
             val state = profile.state.trim().ifBlank { "Rajasthan" }.take(100)
             val nextNo = profile.nextInvoiceNumber.coerceIn(1L, 99999999L)
             val docRef = userDoc(uid)
@@ -269,13 +457,16 @@ class KhataBillRepository(
 
             if (existingSnap.exists()) {
                 val updateMap = mapOf(
+                    "uid" to uid,
                     "companyName" to company,
+                    "firmName" to firmMirror,
                     "address" to profile.address.trim().take(400),
                     "city" to profile.city.trim().take(100),
                     "state" to state,
                     "email" to profile.email.trim().take(150),
                     "gstin" to profile.gstin.trim().uppercase(Locale.US).take(20),
-                    "mobile" to profile.mobile.trim().take(30),
+                    "mobile" to mobileClean,
+                    "mobileNumber" to mobileMirror,
                     "bankName" to profile.bankName.trim().take(150),
                     "accountNo" to profile.accountNo.trim().take(50),
                     "ifscCode" to profile.ifscCode.trim().uppercase(Locale.US).take(20),
@@ -288,19 +479,30 @@ class KhataBillRepository(
                     "logoBase64" to profile.logoBase64.take(150000),
                     "signatureBase64" to profile.signatureBase64.take(150000),
                     "invoiceTemplate" to InvoiceTemplate.fromRaw(profile.invoiceTemplate).name,
+                    "accountMode" to AccountMode.fromRaw(profile.accountMode).name,
+                    "phonePeUpiId" to profile.phonePeUpiId.trim().take(100),
+                    "lastActive" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
                 docRef.update(updateMap).await()
             } else {
+                val nowMs = System.currentTimeMillis()
+                val trialStart = profile.trialStartMillis.takeIf { it > 0L } ?: nowMs
+                val trialEnd = profile.trialEndMillis.takeIf { it > 0L }
+                    ?: (trialStart + 3L * SubscriptionCalculator.MILLIS_PER_DAY)
                 val createMap = mapOf(
                     "userId" to uid,
+                    "uid" to uid,
+                    "displayName" to (auth.currentUser?.displayName?.trim().orEmpty()).take(150),
                     "companyName" to company,
+                    "firmName" to firmMirror,
                     "address" to profile.address.trim().take(400),
                     "city" to profile.city.trim().take(100),
                     "state" to state,
-                    "email" to profile.email.trim().take(150),
+                    "email" to profile.email.trim().ifBlank { auth.currentUser?.email.orEmpty() }.take(150),
                     "gstin" to profile.gstin.trim().uppercase(Locale.US).take(20),
-                    "mobile" to profile.mobile.trim().take(30),
+                    "mobile" to mobileClean,
+                    "mobileNumber" to mobileMirror,
                     "bankName" to profile.bankName.trim().take(150),
                     "accountNo" to profile.accountNo.trim().take(50),
                     "ifscCode" to profile.ifscCode.trim().uppercase(Locale.US).take(20),
@@ -313,8 +515,21 @@ class KhataBillRepository(
                     "logoBase64" to profile.logoBase64.take(150000),
                     "signatureBase64" to profile.signatureBase64.take(150000),
                     "invoiceTemplate" to InvoiceTemplate.fromRaw(profile.invoiceTemplate).name,
+                    "accountMode" to AccountMode.fromRaw(profile.accountMode).name,
+                    "subscriptionStatus" to SubscriptionStatus.TRIAL.name,
+                    "trialStartMillis" to trialStart,
+                    "trialEndMillis" to trialEnd,
+                    "subscriptionExpiresMillis" to 0L,
+                    "autoPayEnabled" to false,
+                    "phonePeUpiId" to profile.phonePeUpiId.trim().take(100),
+                    "mandateReferenceId" to "",
+                    "paymentMode" to SubscriptionPaymentMode.PHONEPE_AUTOPAY.name,
+                    "memberEmails" to emptyList<String>(),
+                    "currentPlan" to sanitizePlanId(profile.currentPlan),
+                    "planStatus" to sanitizePlanStatus(profile.planStatus),
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
+                    "lastActive" to FieldValue.serverTimestamp(),
                 )
                 docRef.set(createMap).await()
             }
@@ -325,6 +540,553 @@ class KhataBillRepository(
             handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
+    }
+
+    private fun sanitizePlanId(raw: String): String {
+        val clean = raw.trim().lowercase(Locale.US)
+        val valid = setOf(
+            "free",
+            "user_1_monthly", "user_2_monthly", "user_3_monthly", "user_4_monthly", "user_5_monthly",
+            "user_1_yearly", "user_2_yearly", "user_3_yearly", "user_4_yearly", "user_5_yearly",
+        )
+        return if (clean in valid) clean else "free"
+    }
+
+    private fun sanitizePlanStatus(raw: String): String {
+        val clean = raw.trim().lowercase(Locale.US)
+        return if (clean in setOf("active", "expired", "free")) clean else "free"
+    }
+
+    override suspend fun syncUserSessionProfile(
+        userId: String,
+        email: String,
+        displayName: String,
+        currentPlan: String,
+        planStatus: String,
+    ): Result<Unit> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireOwnUserId(userId)
+            val safeEmail = email.trim().take(150)
+            val safeDisplay = displayName.trim().take(150)
+            val safePlan = sanitizePlanId(currentPlan)
+            val safeStatus = sanitizePlanStatus(planStatus)
+            val docRef = userDoc(uid)
+            val snap = docRef.get().await()
+            if (snap.exists()) {
+                val updates = mutableMapOf<String, Any>(
+                    "uid" to uid,
+                    "displayName" to safeDisplay,
+                    "currentPlan" to safePlan,
+                    "planStatus" to safeStatus,
+                    "lastActive" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                val existingEmail = snap.getString("email").orEmpty()
+                if (existingEmail.isBlank() && safeEmail.isNotBlank()) {
+                    updates["email"] = safeEmail
+                }
+                val existingFirm = snap.getString("firmName").orEmpty()
+                val existingCompany = snap.getString("companyName").orEmpty()
+                if (existingFirm.isBlank() && existingCompany.isNotBlank() && !existingCompany.equals("My Business", ignoreCase = true)) {
+                    updates["firmName"] = existingCompany.take(150)
+                }
+                val existingMobileNum = snap.getString("mobileNumber").orEmpty()
+                val existingMobile = snap.getString("mobile").orEmpty()
+                if (existingMobileNum.isBlank() && existingMobile.isNotBlank()) {
+                    updates["mobileNumber"] = existingMobile.take(30)
+                }
+                docRef.update(updates).await()
+            } else {
+                val nowMs = System.currentTimeMillis()
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "uid" to uid,
+                        "email" to safeEmail,
+                        "displayName" to safeDisplay,
+                        "companyName" to "My Business",
+                        "firmName" to "",
+                        "mobile" to "",
+                        "mobileNumber" to "",
+                        "state" to "Rajasthan",
+                        "nextInvoiceNumber" to 1001L,
+                        "accountMode" to AccountMode.SINGLE_USER.name,
+                        "subscriptionStatus" to SubscriptionStatus.TRIAL.name,
+                        "trialStartMillis" to nowMs,
+                        "trialEndMillis" to (nowMs + 3L * SubscriptionCalculator.MILLIS_PER_DAY),
+                        "subscriptionExpiresMillis" to 0L,
+                        "autoPayEnabled" to false,
+                        "paymentMode" to SubscriptionPaymentMode.PHONEPE_AUTOPAY.name,
+                        "memberEmails" to emptyList<String>(),
+                        "currentPlan" to safePlan,
+                        "planStatus" to safeStatus,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                        "lastActive" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun completeQuickBusinessProfile(
+        userId: String,
+        firmName: String,
+        mobileNumber: String,
+        email: String,
+        displayName: String,
+    ): Result<Unit> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireOwnUserId(userId)
+            val cleanFirm = firmName.trim().take(150)
+            require(cleanFirm.isNotBlank()) { "Please enter your Firm / Company Name." }
+            val tenDigits = IndianMobileHelper.extractTenDigits(mobileNumber)
+            require(tenDigits.length == 10) { "Please enter a valid 10-digit Indian mobile number." }
+            val formattedMobile = "+91 $tenDigits"
+            val docRef = userDoc(uid)
+            val snap = docRef.get().await()
+            if (snap.exists()) {
+                val updates = mutableMapOf<String, Any>(
+                    "uid" to uid,
+                    "firmName" to cleanFirm,
+                    "companyName" to cleanFirm,
+                    "mobileNumber" to formattedMobile,
+                    "mobile" to tenDigits,
+                    "lastActive" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                if (displayName.isNotBlank()) updates["displayName"] = displayName.trim().take(150)
+                if (snap.getString("email").isNullOrBlank() && email.isNotBlank()) {
+                    updates["email"] = email.trim().take(150)
+                }
+                docRef.update(updates).await()
+            } else {
+                val nowMs = System.currentTimeMillis()
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "uid" to uid,
+                        "email" to email.trim().take(150),
+                        "displayName" to displayName.trim().take(150),
+                        "companyName" to cleanFirm,
+                        "firmName" to cleanFirm,
+                        "mobile" to tenDigits,
+                        "mobileNumber" to formattedMobile,
+                        "state" to "Rajasthan",
+                        "nextInvoiceNumber" to 1001L,
+                        "accountMode" to AccountMode.SINGLE_USER.name,
+                        "subscriptionStatus" to SubscriptionStatus.TRIAL.name,
+                        "trialStartMillis" to nowMs,
+                        "trialEndMillis" to (nowMs + 3L * SubscriptionCalculator.MILLIS_PER_DAY),
+                        "subscriptionExpiresMillis" to 0L,
+                        "autoPayEnabled" to false,
+                        "paymentMode" to SubscriptionPaymentMode.PHONEPE_AUTOPAY.name,
+                        "memberEmails" to emptyList<String>(),
+                        "currentPlan" to "free",
+                        "planStatus" to "free",
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                        "lastActive" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun saveAppSubscriptionSettings(settings: AppSubscriptionSettings): Result<Unit> {
+        val path = "app_config/subscription_settings"
+        return try {
+            requireAuthenticatedUid()
+            require(SubscriptionCalculator.isAppAdminEmail(auth.currentUser?.email)) {
+                "Only the verified App Admin can update global subscription settings."
+            }
+            val cleanMode = if (settings.activeOfferMode == OFFER_MODE_OFFER) OFFER_MODE_OFFER else OFFER_MODE_STANDARD
+            val sanitizedMap = AppSubscriptionSettings.defaultPlanOfferModes(cleanMode).mapValues { (planId, fallback) ->
+                val raw = settings.planOfferModes[planId]
+                if (raw == OFFER_MODE_OFFER || raw == OFFER_MODE_STANDARD) raw else fallback
+            }
+            val payload = mapOf(
+                "offerBannerEnabled" to settings.offerBannerEnabled,
+                "offerTitle" to settings.offerTitle.trim().take(150),
+                "discountBadgeText" to settings.discountBadgeText.trim().take(100),
+                "offerExpiryDate" to settings.offerExpiryDate.trim().take(40),
+                "activeOfferMode" to cleanMode,
+                "activeOfferId" to settings.activeOfferId.trim().ifBlank { "offer" }.take(60),
+                "planOfferModes" to sanitizedMap,
+                "tier1Enabled" to settings.tier1Enabled,
+                "tier2Enabled" to settings.tier2Enabled,
+                "tier3Enabled" to settings.tier3Enabled,
+                "tier4Enabled" to settings.tier4Enabled,
+                "tier5Enabled" to settings.tier5Enabled,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            appSubscriptionSettingsDoc().set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun ensureTrialInitialized(userId: String, freeTrialDays: Int): Result<Unit> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireOwnUserId(userId)
+            val docRef = userDoc(uid)
+            val snap = docRef.get().await()
+            val days = freeTrialDays.coerceIn(1, 30)
+            val nowMs = System.currentTimeMillis()
+            val trialEnd = nowMs + days * SubscriptionCalculator.MILLIS_PER_DAY
+            if (!snap.exists()) {
+                val createMap = mapOf(
+                    "userId" to uid,
+                    "companyName" to "My Business",
+                    "state" to "Rajasthan",
+                    "nextInvoiceNumber" to 1001L,
+                    "accountMode" to AccountMode.SINGLE_USER.name,
+                    "subscriptionStatus" to SubscriptionStatus.TRIAL.name,
+                    "trialStartMillis" to nowMs,
+                    "trialEndMillis" to trialEnd,
+                    "subscriptionExpiresMillis" to 0L,
+                    "autoPayEnabled" to false,
+                    "paymentMode" to SubscriptionPaymentMode.PHONEPE_AUTOPAY.name,
+                    "memberEmails" to emptyList<String>(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                docRef.set(createMap).await()
+            } else {
+                val existingStart = snap.getLong("trialStartMillis") ?: 0L
+                val existingEnd = snap.getLong("trialEndMillis") ?: 0L
+                if (existingStart == 0L || existingEnd == 0L) {
+                    val patch = mutableMapOf<String, Any>(
+                        "paymentMode" to SubscriptionPaymentMode.PHONEPE_AUTOPAY.name,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                    if (existingStart == 0L) patch["trialStartMillis"] = nowMs
+                    if (existingEnd == 0L) patch["trialEndMillis"] = trialEnd
+                    if (snap.getString("subscriptionStatus").isNullOrBlank()) {
+                        patch["subscriptionStatus"] = SubscriptionStatus.TRIAL.name
+                    }
+                    docRef.update(patch).await()
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun updateAccountMode(userId: String, accountMode: AccountMode): Result<Unit> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireOwnUserId(userId)
+            val docRef = userDoc(uid)
+            val snap = docRef.get().await()
+            if (snap.exists()) {
+                docRef.update(
+                    mapOf(
+                        "accountMode" to accountMode.name,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            } else {
+                ensureTrialInitialized(uid, 3).getOrThrow()
+                docRef.update(
+                    mapOf(
+                        "accountMode" to accountMode.name,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun saveSubscriptionConfig(config: SubscriptionPlanConfig): Result<Unit> {
+        val path = "app_settings/subscription_config"
+        return try {
+            requireAuthenticatedUid()
+            val mandateUrl = config.phonePeMandateUrl.trim().take(400)
+            require(SubscriptionCalculator.isValidHttpsUrl(mandateUrl)) {
+                "PhonePe AutoPay Mandate URL must start with https://"
+            }
+            val payload = mapOf(
+                "singleUserMonthlyFee" to IndianGstCalculator.round2(config.singleUserMonthlyFee.coerceIn(0.0, 100000.0)),
+                "multiUserMonthlyFee" to IndianGstCalculator.round2(config.multiUserMonthlyFee.coerceIn(0.0, 500000.0)),
+                "extraUserMonthlyFee" to IndianGstCalculator.round2(config.extraUserMonthlyFee.coerceIn(0.0, 100000.0)),
+                "multiUserIncludedSeats" to config.multiUserIncludedSeats.coerceIn(2, 100),
+                "freeTrialDays" to config.freeTrialDays.coerceIn(0, 30),
+                "billingCycleDays" to config.billingCycleDays.coerceIn(7, 365),
+                "paymentModeLabel" to config.paymentModeLabel.trim().ifBlank { "PhonePe AutoPay (Monthly)" }.take(100),
+                "phonePePayeeUpiId" to config.phonePePayeeUpiId.trim().take(100),
+                "phonePePayeeName" to config.phonePePayeeName.trim().ifBlank { "KhataBill" }.take(100),
+                "phonePeMandateUrl" to mandateUrl,
+                "supportMobile" to config.supportMobile.trim().take(30),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            subscriptionConfigDoc().set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun saveTeamMember(
+        ownerUid: String,
+        ownerCompanyName: String,
+        ownerEmail: String,
+        member: TeamMember,
+    ): Result<Unit> {
+        var path = "users/$ownerUid/team_members"
+        return try {
+            val uid = requireOwnUserId(ownerUid)
+            val cleanName = member.name.trim().take(120)
+            val cleanEmail = member.email.trim().lowercase(Locale.US).take(150)
+            require(cleanName.isNotEmpty()) { "Team member name is required." }
+            require(SubscriptionCalculator.isValidEmail(cleanEmail)) { "Enter a valid Google email address." }
+            val role = TeamRole.fromRaw(member.role).name
+
+            // Ensure owner's profile exists before attaching memberEmails
+            ensureTrialInitialized(uid, 3).getOrThrow()
+
+            val docRef = if (member.id.isBlank()) teamMembersCol(uid).document() else teamMembersCol(uid).document(member.id)
+            path = docRef.path
+            if (member.id.isBlank()) {
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "name" to cleanName,
+                        "email" to cleanEmail,
+                        "mobile" to member.mobile.trim().take(30),
+                        "role" to role,
+                        "active" to member.active,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "name" to cleanName,
+                        "email" to cleanEmail,
+                        "mobile" to member.mobile.trim().take(30),
+                        "role" to role,
+                        "active" to member.active,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
+
+            // Rebuild active memberEmails array on users/{uid} (capped at 20)
+            val allMembersSnap = teamMembersCol(uid).get().await()
+            val activeEmails = allMembersSnap.documents
+                .mapNotNull { it.toObject(TeamMember::class.java) }
+                .filter { it.active && it.email.isNotBlank() }
+                .map { it.email.trim().lowercase(Locale.US) }
+                .distinct()
+                .take(20)
+
+            userDoc(uid).update(
+                mapOf(
+                    "memberEmails" to activeEmails,
+                    "accountMode" to AccountMode.MULTI_USER.name,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+
+            // Create/update discovery link in workspace_links/{linkId}
+            val linkId = workspaceLinkId(uid, cleanEmail)
+            val linkRef = workspaceLinksCol().document(linkId)
+            val existingLink = linkRef.get().await()
+            val firmName = ownerCompanyName.trim().ifBlank { "Shared Workspace" }.take(150)
+            if (existingLink.exists()) {
+                linkRef.update(
+                    mapOf(
+                        "ownerCompanyName" to firmName,
+                        "ownerEmail" to ownerEmail.trim().lowercase(Locale.US).take(150),
+                        "memberName" to cleanName,
+                        "role" to role,
+                        "active" to member.active,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            } else {
+                linkRef.set(
+                    mapOf(
+                        "ownerUid" to uid,
+                        "ownerCompanyName" to firmName,
+                        "ownerEmail" to ownerEmail.trim().lowercase(Locale.US).take(150),
+                        "memberEmail" to cleanEmail,
+                        "memberName" to cleanName,
+                        "role" to role,
+                        "active" to member.active,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun deleteTeamMember(ownerUid: String, member: TeamMember): Result<Unit> {
+        val path = "users/$ownerUid/team_members/${member.id}"
+        return try {
+            val uid = requireOwnUserId(ownerUid)
+            if (member.id.isNotBlank()) {
+                teamMembersCol(uid).document(member.id).delete().await()
+            }
+            val cleanEmail = member.email.trim().lowercase(Locale.US)
+            if (cleanEmail.isNotBlank()) {
+                runCatching { workspaceLinksCol().document(workspaceLinkId(uid, cleanEmail)).delete().await() }
+            }
+            val remainingEmails = teamMembersCol(uid).get().await().documents
+                .mapNotNull { it.toObject(TeamMember::class.java) }
+                .filter { it.active && it.email.isNotBlank() }
+                .map { it.email.trim().lowercase(Locale.US) }
+                .distinct()
+                .take(20)
+            userDoc(uid).update(
+                mapOf(
+                    "memberEmails" to remainingEmails,
+                    "accountMode" to if (remainingEmails.isEmpty()) AccountMode.SINGLE_USER.name else AccountMode.MULTI_USER.name,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun submitSubscriptionMandateRequest(request: SubscriptionMandateRequest): Result<Unit> {
+        var path = "subscription_requests"
+        return try {
+            val uid = requireOwnUserId(request.userId)
+            val mandateRef = request.mandateReferenceId.trim().take(100)
+            require(mandateRef.length >= 4) { "Please enter your PhonePe Transaction / Mandate Reference ID (min 4 chars)." }
+
+            ensureTrialInitialized(uid, 3).getOrThrow()
+
+            val docRef = subscriptionRequestsCol().document()
+            path = docRef.path
+            docRef.set(
+                mapOf(
+                    "userId" to uid,
+                    "userEmail" to request.userEmail.trim().take(150),
+                    "companyName" to request.companyName.trim().ifBlank { "My Business" }.take(150),
+                    "accountMode" to AccountMode.fromRaw(request.accountMode).name,
+                    "teamUserCount" to request.teamUserCount.coerceIn(1, 100),
+                    "monthlyAmount" to IndianGstCalculator.round2(request.monthlyAmount.coerceIn(0.0, 500000.0)),
+                    "paymentMode" to SubscriptionPaymentMode.PHONEPE_AUTOPAY.name,
+                    "phonePeUpiId" to request.phonePeUpiId.trim().take(100),
+                    "mandateReferenceId" to mandateRef,
+                    "status" to "PENDING",
+                    "billingCycleDays" to request.billingCycleDays.coerceIn(7, 365),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+
+            userDoc(uid).update(
+                mapOf(
+                    "accountMode" to AccountMode.fromRaw(request.accountMode).name,
+                    "subscriptionStatus" to SubscriptionStatus.PENDING_MANDATE.name,
+                    "phonePeUpiId" to request.phonePeUpiId.trim().take(100),
+                    "mandateReferenceId" to mandateRef,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun reviewSubscriptionMandateRequest(
+        request: SubscriptionMandateRequest,
+        approve: Boolean,
+    ): Result<Unit> {
+        val path = "subscription_requests/${request.id}"
+        return try {
+            requireAuthenticatedUid()
+            require(request.id.isNotBlank()) { "Invalid mandate request ID." }
+            val newStatus = if (approve) "APPROVED" else "REJECTED"
+            subscriptionRequestsCol().document(request.id).update(
+                mapOf(
+                    "status" to newStatus,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+
+            if (approve && request.userId.isNotBlank()) {
+                val cycleDays = request.billingCycleDays.coerceIn(7, 365)
+                val expiresMs = System.currentTimeMillis() + cycleDays * SubscriptionCalculator.MILLIS_PER_DAY
+                userDoc(request.userId).update(
+                    mapOf(
+                        "subscriptionStatus" to SubscriptionStatus.ACTIVE.name,
+                        "subscriptionExpiresMillis" to expiresMs,
+                        "autoPayEnabled" to true,
+                        "mandateReferenceId" to request.mandateReferenceId.trim().take(100),
+                        "accountMode" to AccountMode.fromRaw(request.accountMode).name,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    private fun workspaceLinkId(ownerUid: String, memberEmail: String): String {
+        val safeEmailHash = memberEmail.trim().lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9]"), "_")
+            .take(56)
+        return "${ownerUid.take(50)}_$safeEmailHash".take(120)
     }
 
     // --- PARTIES CRUD ---
@@ -1442,5 +2204,44 @@ class KhataBillRepository(
             map["createdAt"] = FieldValue.serverTimestamp()
         }
         return map
+    }
+
+    override suspend fun deleteAccountData(userId: String): Result<Unit> = runCatching {
+        val uid = requireOwnUserId(userId)
+        val subCollections = listOf(
+            invoicesCol(uid),
+            partiesCol(uid),
+            inventoryCol(uid),
+            movementsCol(uid),
+            shippingAddressesCol(uid),
+            vehiclesCol(uid),
+            teamMembersCol(uid),
+        )
+        for (col in subCollections) {
+            while (true) {
+                val snap = col.limit(200).get().await()
+                if (snap.isEmpty) break
+                val batch = db.batch()
+                snap.documents.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+        }
+        // Delete shared workspace links owned by this user
+        val ownerLinks = runCatching {
+            workspaceLinksCol().whereEqualTo("ownerUid", uid).get().await()
+        }.getOrNull()
+        if (ownerLinks != null && !ownerLinks.isEmpty) {
+            ownerLinks.documents.chunked(200).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+        }
+        // Delete user profile document
+        userDoc(uid).delete().await()
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        handleFirestoreError(err, OperationType.DELETE, "users/$userId")
     }
 }

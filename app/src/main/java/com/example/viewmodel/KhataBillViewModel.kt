@@ -1,32 +1,57 @@
 package com.example.viewmodel
 
+import android.app.Activity
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
+import com.example.billing.BillingConnectionStatus
+import com.example.billing.BillingCycle
+import com.example.billing.PlayBillingService
+import com.example.billing.PurchaseLaunchResult
+import com.example.billing.RestorePurchasesResult
+import com.example.billing.SubscriptionCatalog
+import com.example.billing.SubscriptionEntitlement
+import com.example.billing.SubscriptionPlanOption
+import com.example.billing.UserTier
 import com.example.data.AiBillExtractor
 import com.example.data.BillingDataStore
 import com.example.data.SyncedBillingDataStore
+import com.example.model.AccountMode
+import com.example.model.AppSubscriptionSettings
 import com.example.model.BillType
 import com.example.model.BulkBillDraft
 import com.example.model.BusinessProfile
+import com.example.model.IndianMobileHelper
 import com.example.model.InventoryItem
 import com.example.model.Invoice
 import com.example.model.InvoiceTemplate
 import com.example.model.Party
 import com.example.model.PaymentStatus
+import com.example.model.RegisteredUserEntry
 import com.example.model.SavedShippingAddress
 import com.example.model.SavedVehicle
 import com.example.model.StockMovement
+import com.example.model.SubscriptionMandateRequest
+import com.example.model.SubscriptionPaymentMode
+import com.example.model.SubscriptionPlanConfig
+import com.example.model.TeamMember
+import com.example.model.TeamRole
 import com.example.model.UiState
+import com.example.model.WorkspaceLink
 import com.example.util.BackupRestoreManager
 import com.example.util.BulkBillParser
 import com.example.util.IndianGstCalculator
+import com.example.util.SubscriptionCalculator
 import org.json.JSONArray
 import java.util.Locale
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -37,6 +62,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -58,9 +84,75 @@ class KhataBillViewModel(
     private val aiBillExtractor: AiBillExtractor,
     private val currentUserId: String,
     appContext: Context? = null,
+    private val signedInUserId: String = currentUserId,
+    private val userEmail: String = "",
+    private val userDisplayName: String = "",
 ) : ViewModel() {
 
     private val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val playBillingService = PlayBillingService(appContext)
+
+    val isWorkspaceOwner: Boolean = currentUserId == signedInUserId
+    val isAppAdmin: Boolean = SubscriptionCalculator.isAppAdminEmail(userEmail)
+
+    val billingEntitlement: StateFlow<SubscriptionEntitlement> = playBillingService.entitlementFlow
+    val billingConnectionStatus: StateFlow<BillingConnectionStatus> = playBillingService.connectionStatusFlow
+    val playBillingStatusMessage: StateFlow<String> = playBillingService.playStatusMessageFlow
+
+    val appSubscriptionSettings: StateFlow<AppSubscriptionSettings> =
+        repository.observeAppSubscriptionSettings()
+            .catch { error ->
+                if (error is CancellationException) throw error
+                Log.w(TAG, "Failed to load app_config/subscription_settings", error)
+                emit(AppSubscriptionSettings())
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = AppSubscriptionSettings(),
+            )
+
+    val registeredUsersDirectory: StateFlow<List<RegisteredUserEntry>> =
+        (if (isAppAdmin) repository.observeAllRegisteredUsers() else flowOf(emptyList()))
+            .catch { error ->
+                if (error is CancellationException) throw error
+                Log.w(TAG, "Failed to load registered users directory", error)
+                emit(emptyList())
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyList(),
+            )
+
+    val monthlySubscriptionPlans: StateFlow<List<SubscriptionPlanOption>> =
+        combine(playBillingService.connectionStatusFlow, appSubscriptionSettings) { _, settings ->
+            playBillingService.getSubscriptionPlans(
+                cycle = BillingCycle.MONTHLY,
+                offerModeProvider = { productId -> settings.offerModeForProduct(productId) },
+                activeOfferId = settings.activeOfferId,
+            )
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = SubscriptionCatalog.buildPlansForCycle(BillingCycle.MONTHLY),
+        )
+
+    val yearlySubscriptionPlans: StateFlow<List<SubscriptionPlanOption>> =
+        combine(playBillingService.connectionStatusFlow, appSubscriptionSettings) { _, settings ->
+            playBillingService.getSubscriptionPlans(
+                cycle = BillingCycle.YEARLY,
+                offerModeProvider = { productId -> settings.offerModeForProduct(productId) },
+                activeOfferId = settings.activeOfferId,
+            )
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = SubscriptionCatalog.buildPlansForCycle(BillingCycle.YEARLY),
+        )
+
+    private val _openTestModeSignal = MutableStateFlow(0)
+    val openTestModeSignal: StateFlow<Int> = _openTestModeSignal.asStateFlow()
 
     val profileState: StateFlow<UiState<BusinessProfile?>> =
         repository.observeProfile(currentUserId).toUiState("Failed to load business profile")
@@ -76,6 +168,58 @@ class KhataBillViewModel(
 
     val stockMovementsState: StateFlow<UiState<List<StockMovement>>> =
         repository.observeStockMovements(currentUserId).toUiState("Failed to load stock ledger")
+
+    val subscriptionConfig: StateFlow<SubscriptionPlanConfig> =
+        repository.observeSubscriptionConfig()
+            .catch { error ->
+                if (error is CancellationException) throw error
+                Log.w(TAG, "Failed to load subscription config", error)
+                emit(SubscriptionPlanConfig())
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = SubscriptionPlanConfig(),
+            )
+
+    val teamMembers: StateFlow<List<TeamMember>> =
+        repository.observeTeamMembers(currentUserId)
+            .catch { error ->
+                if (error is CancellationException) throw error
+                Log.w(TAG, "Failed to load team members", error)
+                emit(emptyList())
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyList(),
+            )
+
+    val sharedWorkspaces: StateFlow<List<WorkspaceLink>> =
+        repository.observeSharedWorkspaces(userEmail)
+            .catch { error ->
+                if (error is CancellationException) throw error
+                Log.w(TAG, "Failed to load shared workspaces", error)
+                emit(emptyList())
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyList(),
+            )
+
+    val subscriptionRequests: StateFlow<List<SubscriptionMandateRequest>> =
+        repository.observeSubscriptionRequests(signedInUserId, isAppAdmin)
+            .catch { error ->
+                if (error is CancellationException) throw error
+                Log.w(TAG, "Failed to load subscription requests", error)
+                emit(emptyList())
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyList(),
+            )
 
     private val _aiSmartScanEnabled = MutableStateFlow(
         prefs?.getBoolean(KEY_AI_SMART_SCAN_ENABLED, true) ?: true,
@@ -121,12 +265,41 @@ class KhataBillViewModel(
 
     init {
         migrateLegacyPrefsQuickLists()
-        if (repository is SyncedBillingDataStore && repository.hasPendingOfflineWrites()) {
+        if (isWorkspaceOwner && repository is SyncedBillingDataStore && repository.hasPendingOfflineWrites()) {
             viewModelScope.launch {
                 autoSyncPendingOfflineData(repository)
             }
         }
+        if (isWorkspaceOwner) {
+            viewModelScope.launch {
+                val cfg = subscriptionConfig.value
+                repository.ensureTrialInitialized(currentUserId, cfg.freeTrialDays)
+            }
+            viewModelScope.launch {
+                billingEntitlement.collect { entitlement ->
+                    val currentPlanId = if (entitlement.isActive && entitlement.productId.isNotBlank()) {
+                        entitlement.productId
+                    } else {
+                        "free"
+                    }
+                    val status = if (entitlement.isActive && currentPlanId != "free") "active" else "free"
+                    repository.syncUserSessionProfile(
+                        userId = signedInUserId,
+                        email = userEmail,
+                        displayName = userDisplayName,
+                        currentPlan = currentPlanId,
+                        planStatus = status,
+                    )
+                }
+            }
+        }
+        playBillingService.initializeBilling()
         startAutoPurgeReversalMovements()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        playBillingService.endConnection()
     }
 
     private fun startAutoPurgeReversalMovements() {
@@ -1057,6 +1230,313 @@ class KhataBillViewModel(
                         errorMessage = err.localizedMessage ?: "Bulk import failed",
                     )
                 }
+            }
+        }
+    }
+
+    // --- MULTI-USER, FEE SETUP & PHONEPE MONTHLY AUTOPAY ---
+
+    fun updateAccountMode(mode: AccountMode) {
+        if (!isWorkspaceOwner) {
+            _snackbarMessage.value = "Only the workspace owner can change plan mode."
+            return
+        }
+        viewModelScope.launch {
+            _busy.value = true
+            val res = repository.updateAccountMode(currentUserId, mode)
+            _busy.value = false
+            res.onSuccess {
+                _snackbarMessage.value = "Switched plan mode to ${mode.displayName}"
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Failed to update account mode"
+            }
+        }
+    }
+
+    fun saveSubscriptionConfig(config: SubscriptionPlanConfig) {
+        viewModelScope.launch {
+            _busy.value = true
+            val res = repository.saveSubscriptionConfig(config)
+            _busy.value = false
+            res.onSuccess {
+                _snackbarMessage.value = "Plan fees, ${config.freeTrialDays}-day trial & PhonePe AutoPay setup saved!"
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Failed to save fee & PhonePe setup"
+            }
+        }
+    }
+
+    fun saveTeamMember(
+        name: String,
+        email: String,
+        mobile: String,
+        role: TeamRole,
+        existingId: String = "",
+    ) {
+        if (!isWorkspaceOwner) {
+            _snackbarMessage.value = "Only the workspace owner can manage team members."
+            return
+        }
+        val activeMembers = teamMembers.value.count { it.active }
+        val userLimit = billingEntitlement.value.userLimit.coerceAtLeast(1)
+        if (existingId.isBlank() && (1 + activeMembers) >= userLimit) {
+            _snackbarMessage.value =
+                "User limit reached ($userLimit ${if (userLimit == 1) "User" else "Users"}). Upgrade your Google Play plan to add more staff."
+            return
+        }
+        viewModelScope.launch {
+            _busy.value = true
+            val company = (profileState.value as? UiState.Success)?.data?.companyName.orEmpty().ifBlank { "My Business" }
+            val res = repository.saveTeamMember(
+                ownerUid = currentUserId,
+                ownerCompanyName = company,
+                ownerEmail = userEmail,
+                member = TeamMember(
+                    id = existingId,
+                    userId = currentUserId,
+                    name = name,
+                    email = email,
+                    mobile = mobile,
+                    role = role.name,
+                    active = true,
+                ),
+            )
+            _busy.value = false
+            res.onSuccess {
+                _snackbarMessage.value = "Team member \"$name\" added! They can now sign in with Google & switch to your firm."
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Failed to add team member"
+            }
+        }
+    }
+
+    fun purchasePlaySubscription(activity: Activity?, plan: SubscriptionPlanOption) {
+        val settings = appSubscriptionSettings.value
+        val offerMode = settings.offerModeForProduct(plan.productId)
+        val result = playBillingService.purchaseSubscription(
+            activity = activity,
+            productId = plan.productId,
+            accountId = signedInUserId,
+            offerMode = offerMode,
+            activeOfferId = settings.activeOfferId,
+        )
+        when (result) {
+            PurchaseLaunchResult.LaunchedPlaySheet -> {
+                _snackbarMessage.value = "Opening Google Play Billing for ${plan.tier.titleEn}..."
+            }
+            is PurchaseLaunchResult.PlayUnavailableUseTestMode -> {
+                if (BuildConfig.DEBUG) {
+                    _snackbarMessage.value = "${result.reason} Opening Test Mode drawer..."
+                    _openTestModeSignal.update { it + 1 }
+                } else {
+                    _snackbarMessage.value = "Google Play Billing is connecting or plan is being activated on Play Console. Please try again shortly."
+                }
+            }
+            is PurchaseLaunchResult.Error -> {
+                _snackbarMessage.value = result.message
+            }
+        }
+    }
+
+    fun completeQuickBusinessProfile(firmName: String, mobileNumber: String) {
+        if (!isWorkspaceOwner) {
+            _snackbarMessage.value = "Only the account owner can update business profile."
+            return
+        }
+        val trimmedFirm = firmName.trim()
+        val formattedMobile = IndianMobileHelper.formatPlus91(mobileNumber)
+        if (trimmedFirm.length < 2) {
+            _snackbarMessage.value = "Please enter your Firm / Company Name"
+            return
+        }
+        if (!IndianMobileHelper.isValidTenDigitIndianMobile(mobileNumber)) {
+            _snackbarMessage.value = "Please enter a valid 10-digit Indian mobile number"
+            return
+        }
+        viewModelScope.launch {
+            _busy.value = true
+            val res = repository.completeQuickBusinessProfile(
+                userId = signedInUserId,
+                firmName = trimmedFirm,
+                mobileNumber = formattedMobile,
+                email = userEmail,
+                displayName = userDisplayName,
+            )
+            _busy.value = false
+            res.onSuccess {
+                _snackbarMessage.value = "Business profile saved! ($trimmedFirm • $formattedMobile)"
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Failed to save business profile"
+            }
+        }
+    }
+
+    fun saveAppSubscriptionSettings(settings: AppSubscriptionSettings) {
+        if (!isAppAdmin) {
+            _snackbarMessage.value = "Access denied: Admin only."
+            return
+        }
+        viewModelScope.launch {
+            _busy.value = true
+            val res = repository.saveAppSubscriptionSettings(settings)
+            _busy.value = false
+            res.onSuccess {
+                _snackbarMessage.value = "Live Offer & Plan settings updated for all users!"
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Failed to update live settings"
+            }
+        }
+    }
+
+    fun restorePlayPurchases() {
+        viewModelScope.launch {
+            _busy.value = true
+            val result = playBillingService.restorePurchases()
+            _busy.value = false
+            when (result) {
+                is RestorePurchasesResult.Restored -> {
+                    _snackbarMessage.value = "Restored active plan: ${result.entitlement.statusTitle}"
+                }
+                is RestorePurchasesResult.NoActivePurchases -> {
+                    _snackbarMessage.value = result.message
+                }
+                is RestorePurchasesResult.Unavailable -> {
+                    _snackbarMessage.value = result.reason
+                }
+            }
+        }
+    }
+
+    fun simulateTestSubscription(tier: UserTier, cycle: BillingCycle) {
+        if (!BuildConfig.DEBUG) return
+        val simulated = playBillingService.simulateTestSubscription(tier, cycle)
+        val targetMode = if (tier.userLimit > 1) AccountMode.MULTI_USER else AccountMode.SINGLE_USER
+        if (isWorkspaceOwner) {
+            viewModelScope.launch {
+                repository.updateAccountMode(currentUserId, targetMode)
+            }
+        }
+        _snackbarMessage.value =
+            "Test Mode Active: ${tier.titleEn} (${cycle.labelEn} • ${simulated.productId}) — no real charge."
+    }
+
+    fun resetSubscriptionToFree() {
+        if (!BuildConfig.DEBUG) return
+        playBillingService.resetToFreePlan()
+        if (isWorkspaceOwner) {
+            viewModelScope.launch {
+                repository.updateAccountMode(currentUserId, AccountMode.SINGLE_USER)
+            }
+        }
+        _snackbarMessage.value = "Reset to Free Plan (1 User limit)."
+    }
+
+    fun deleteAccountAndData(onDeleted: () -> Unit) {
+        viewModelScope.launch {
+            _busy.value = true
+            val dataResult = repository.deleteAccountData(signedInUserId)
+            if (dataResult.isFailure) {
+                _busy.value = false
+                _snackbarMessage.value = dataResult.exceptionOrNull()?.localizedMessage
+                    ?: "Could not delete cloud account data. Please check your connection and try again."
+                return@launch
+            }
+            // Also delete the Firebase Auth account if recent login permits; otherwise sign out cleanly
+            runCatching {
+                Firebase.auth.currentUser?.delete()?.await()
+            }
+            _busy.value = false
+            onDeleted()
+        }
+    }
+
+    fun deleteTeamMember(member: TeamMember) {
+        if (!isWorkspaceOwner) {
+            _snackbarMessage.value = "Only the workspace owner can remove team members."
+            return
+        }
+        viewModelScope.launch {
+            _busy.value = true
+            val res = repository.deleteTeamMember(currentUserId, member)
+            _busy.value = false
+            res.onSuccess {
+                _snackbarMessage.value = "Removed ${member.name} from team workspace"
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Failed to remove team member"
+            }
+        }
+    }
+
+    fun launchPhonePeAutoPay(context: Context, selectedMode: AccountMode) {
+        val cfg = subscriptionConfig.value
+        val activeMembers = teamMembers.value.count { it.active }
+        val amount = SubscriptionCalculator.calculateMonthlyFee(selectedMode, activeMembers, cfg)
+        val res = SubscriptionCalculator.launchPhonePeSubscriptionPayment(
+            context = context,
+            config = cfg,
+            amount = amount,
+            mode = selectedMode,
+        )
+        res.onSuccess { msg ->
+            _snackbarMessage.value = msg
+        }.onFailure { err ->
+            _snackbarMessage.value = err.localizedMessage ?: "Could not open PhonePe"
+        }
+    }
+
+    fun submitPhonePeMandateRequest(
+        selectedMode: AccountMode,
+        phonePeUpiId: String,
+        mandateReferenceId: String,
+    ) {
+        if (!isWorkspaceOwner) {
+            _snackbarMessage.value = "Only the workspace owner can submit subscription mandate."
+            return
+        }
+        viewModelScope.launch {
+            _busy.value = true
+            val cfg = subscriptionConfig.value
+            val activeMembers = teamMembers.value.count { it.active }
+            val seats = if (selectedMode == AccountMode.MULTI_USER) 1 + activeMembers else 1
+            val amount = SubscriptionCalculator.calculateMonthlyFee(selectedMode, activeMembers, cfg)
+            val company = (profileState.value as? UiState.Success)?.data?.companyName.orEmpty().ifBlank { "My Business" }
+            val res = repository.submitSubscriptionMandateRequest(
+                SubscriptionMandateRequest(
+                    userId = signedInUserId,
+                    userEmail = userEmail,
+                    companyName = company,
+                    accountMode = selectedMode.name,
+                    teamUserCount = seats,
+                    monthlyAmount = amount,
+                    paymentMode = SubscriptionPaymentMode.PHONEPE_AUTOPAY.name,
+                    phonePeUpiId = phonePeUpiId.trim(),
+                    mandateReferenceId = mandateReferenceId.trim(),
+                    status = "PENDING",
+                    billingCycleDays = cfg.billingCycleDays,
+                ),
+            )
+            _busy.value = false
+            res.onSuccess {
+                _snackbarMessage.value = "PhonePe Monthly AutoPay mandate submitted! Status: Pending verification."
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Failed to submit PhonePe mandate"
+            }
+        }
+    }
+
+    fun reviewSubscriptionMandateRequest(request: SubscriptionMandateRequest, approve: Boolean) {
+        viewModelScope.launch {
+            _busy.value = true
+            val res = repository.reviewSubscriptionMandateRequest(request, approve)
+            _busy.value = false
+            res.onSuccess {
+                _snackbarMessage.value = if (approve) {
+                    "Approved! ${request.companyName.ifBlank { request.userEmail }} activated for ${request.billingCycleDays} days."
+                } else {
+                    "Mandate request rejected."
+                }
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Failed to review mandate request"
             }
         }
     }
