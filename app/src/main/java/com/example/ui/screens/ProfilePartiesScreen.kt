@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.CloudUpload
@@ -117,6 +118,7 @@ import java.io.ByteArrayOutputStream
 private enum class SettingsSection(val title: String) {
     MENU("Settings"),
     PROFILE("Business Profile (व्यापार प्रोफ़ाइल)"),
+    VISITING_CARD("Visiting Card (विज़िटिंग कार्ड)"),
     PLAN("My Plan & Upgrade (मेरा प्लान)"),
     STAFF("Multi-User Staff Login (स्टाफ)"),
     PARTIES("Parties Directory (पार्टी लिस्ट)"),
@@ -173,6 +175,7 @@ fun ProfilePartiesScreen(
     onOpenAdminPanel: () -> Unit = {},
     onCompleteQuickProfile: (firmName: String, mobileNumber: String) -> Unit = { _, _ -> },
     onDeleteAccount: () -> Unit = {},
+    onShowMessage: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -474,6 +477,17 @@ fun ProfilePartiesScreen(
                         testTag = "settings_tab_profile",
                     )
 
+                    // 2. Visiting Card Tab (5 Simple Invoice-Style Business Card Designs)
+                    SettingsMenuTile(
+                        icon = Icons.Filled.Badge,
+                        iconTint = MaterialTheme.colorScheme.secondary,
+                        iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                        title = "Visiting Card (विज़िटिंग कार्ड)",
+                        subtitle = "5 simple business card designs • Share on WhatsApp & Download PNG",
+                        onClick = { activeSection = SettingsSection.VISITING_CARD },
+                        testTag = "settings_tab_visiting_card",
+                    )
+
                     // 2. Plan Tab (Active Plan, Expiry Date & Upgrade)
                     SettingsMenuTile(
                         icon = Icons.Filled.WorkspacePremium,
@@ -582,6 +596,15 @@ fun ProfilePartiesScreen(
                         )
                     }
                 }
+            }
+
+            SettingsSection.VISITING_CARD -> {
+                VisitingCardSection(
+                    profile = currentProfile,
+                    fallbackOwnerName = userDisplayName,
+                    fallbackEmail = userEmail,
+                    onShowMessage = onShowMessage,
+                )
             }
 
             SettingsSection.PLAN -> {

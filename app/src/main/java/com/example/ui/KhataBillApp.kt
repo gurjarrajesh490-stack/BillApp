@@ -828,6 +828,7 @@ fun KhataBillApp(
                                     )
                                 }
                             },
+                            onShowMessage = viewModel::showMessage,
                         )
                     }
                     }
