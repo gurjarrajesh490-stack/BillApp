@@ -14,12 +14,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -28,8 +30,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -60,6 +64,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.BusinessProfile
+import com.example.model.InventoryItem
+import com.example.model.Invoice
 import com.example.util.VisitingCardData
 import com.example.util.VisitingCardDesign
 import com.example.util.VisitingCardRenderer
@@ -68,38 +74,69 @@ import kotlinx.coroutines.launch
 @Composable
 fun VisitingCardSection(
     profile: BusinessProfile?,
+    inventoryItems: List<InventoryItem> = emptyList(),
+    invoices: List<Invoice> = emptyList(),
     fallbackOwnerName: String,
     fallbackEmail: String,
     onShowMessage: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val initialData = remember(profile, fallbackOwnerName, fallbackEmail) {
-        VisitingCardData.fromProfile(profile, fallbackOwnerName, fallbackEmail)
+    val initialData = remember(profile, inventoryItems, invoices, fallbackOwnerName, fallbackEmail) {
+        VisitingCardData.fromBusinessContext(
+            profile = profile,
+            inventoryItems = inventoryItems,
+            invoices = invoices,
+            fallbackName = fallbackOwnerName,
+            fallbackEmail = fallbackEmail,
+        )
     }
 
-    var selectedDesign by remember { mutableStateOf(VisitingCardDesign.CLASSIC_GST) }
+    var selectedDesign by remember { mutableStateOf(VisitingCardDesign.CLEAN_WHITE_BLUE) }
     var companyName by remember(initialData) { mutableStateOf(initialData.companyName) }
     var ownerName by remember(initialData) { mutableStateOf(initialData.ownerName) }
+    var itemsText by remember(initialData) { mutableStateOf(initialData.featuredItems.joinToString(", ")) }
     var tagline by remember(initialData) { mutableStateOf(initialData.tagline) }
     var mobile by remember(initialData) { mutableStateOf(initialData.mobile) }
     var email by remember(initialData) { mutableStateOf(initialData.email) }
-    var gstin by remember(initialData) { mutableStateOf(initialData.gstin) }
     var address by remember(initialData) { mutableStateOf(initialData.address) }
     var cityState by remember(initialData) { mutableStateOf(initialData.cityState) }
     var working by remember { mutableStateOf(false) }
 
-    val cardData = remember(companyName, ownerName, tagline, mobile, email, gstin, address, cityState, initialData.logoBase64) {
+    val parsedItems = remember(itemsText) {
+        itemsText
+            .split(",", "•", "\n")
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .take(4)
+    }
+
+    val cardData = remember(
+        companyName,
+        ownerName,
+        parsedItems,
+        tagline,
+        mobile,
+        email,
+        address,
+        cityState,
+        initialData.logoBase64,
+        initialData.activeCategories,
+    ) {
         VisitingCardData(
             companyName = companyName.trim().ifBlank { "YOUR BUSINESS NAME" },
             ownerName = ownerName.trim(),
-            tagline = tagline.trim(),
+            tagline = tagline.trim().ifBlank {
+                if (parsedItems.isNotEmpty()) "Deals in: ${parsedItems.take(3).joinToString(" • ")}"
+                else "Quality Supply & Reliable Services"
+            },
+            featuredItems = parsedItems,
             mobile = mobile.trim(),
             email = email.trim(),
-            gstin = gstin.trim().uppercase(),
             address = address.trim(),
             cityState = cityState.trim(),
             logoBase64 = initialData.logoBase64,
+            activeCategories = initialData.activeCategories,
         )
     }
 
@@ -108,8 +145,7 @@ fun VisitingCardSection(
         VisitingCardRenderer.renderBitmap(
             data = cardData,
             design = selectedDesign,
-            width = 1050,
-            height = 600,
+            scale = 0.72f,
         ).asImageBitmap()
     }
 
@@ -138,26 +174,33 @@ fun VisitingCardSection(
             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // 1. Live Visiting Card Preview
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("visiting_card_live_preview"),
+        // 1. Live Visiting Card Preview (Landscape 1.75:1 or Portrait 0.67:1 for Vertical Card)
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center,
         ) {
-            Image(
-                bitmap = previewBitmap,
-                contentDescription = "Live Visiting Card Preview — ${selectedDesign.title}",
-                contentScale = ContentScale.FillWidth,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1.75f),
-            )
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = if (selectedDesign.isPortrait) {
+                    Modifier.widthIn(max = 268.dp).fillMaxWidth().testTag("visiting_card_live_preview")
+                } else {
+                    Modifier.fillMaxWidth().testTag("visiting_card_live_preview")
+                },
+            ) {
+                Image(
+                    bitmap = previewBitmap,
+                    contentDescription = "Live Visiting Card Preview — ${selectedDesign.title}",
+                    contentScale = ContentScale.FillWidth,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(if (selectedDesign.isPortrait) 860f / 1280f else 1400f / 800f),
+                )
+            }
         }
 
-        // 2. Share & Download Action Row
+        // 2. Share & Save Action Row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -190,8 +233,8 @@ fun VisitingCardSection(
                 } else {
                     Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                 }
-                Spacer(Modifier.width(8.dp))
-                Text("Share Card", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.width(6.dp))
+                Text("Share Card", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             }
 
             OutlinedButton(
@@ -212,15 +255,15 @@ fun VisitingCardSection(
                     .testTag("visiting_card_download_button"),
             ) {
                 Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Download PNG", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.width(6.dp))
+                Text("Save PNG", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             }
         }
 
-        // 3. Choose 5 Simple Designs (like Invoice Templates)
+        // 3. Choose 10 Simple Designs
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "Choose Design (5 Simple Designs)",
+                text = "Choose Design (10 Simple Designs)",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -230,18 +273,17 @@ fun VisitingCardSection(
                 contentPadding = PaddingValues(vertical = 2.dp),
             ) {
                 itemsIndexed(VisitingCardDesign.entries) { idx, design ->
-                    val selected = design == selectedDesign
                     VisitingCardDesignThumb(
                         index = idx + 1,
                         design = design,
-                        selected = selected,
+                        selected = design == selectedDesign,
                         onClick = { selectedDesign = design },
                     )
                 }
             }
         }
 
-        // 4. Quick Edit Card Details
+        // 4. Smart Auto-Detected Items Banner + Quick Edit Form
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -257,11 +299,30 @@ fun VisitingCardSection(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                 )
-                Text(
-                    text = "Auto-filled from your Business Profile. Edit any field below to update the card live.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Items auto-detected from your bills & stock (clean non-GST card). Edit anytime below.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                }
 
                 OutlinedTextField(
                     value = companyName,
@@ -278,9 +339,23 @@ fun VisitingCardSection(
                     modifier = Modifier.fillMaxWidth().testTag("vc_owner_input"),
                 )
                 OutlinedTextField(
+                    value = itemsText,
+                    onValueChange = {
+                        itemsText = it
+                        val list = it.split(",", "•").map { s -> s.trim() }.filter { s -> s.isNotBlank() }.take(3)
+                        if (list.isNotEmpty()) {
+                            tagline = "Deals in: ${list.joinToString(" • ")}"
+                        }
+                    },
+                    label = { Text("Items You Sell (comma separated)") },
+                    placeholder = { Text("e.g. 20mm Grit, M-Sand / Dust, 10mm Grit") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("vc_items_input"),
+                )
+                OutlinedTextField(
                     value = tagline,
                     onValueChange = { tagline = it },
-                    label = { Text("Work / Tagline (e.g. GST Supplier, Transport)") },
+                    label = { Text("Card Tagline (auto-filled from your items)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("vc_tagline_input"),
                 )
@@ -291,17 +366,17 @@ fun VisitingCardSection(
                     OutlinedTextField(
                         value = mobile,
                         onValueChange = { mobile = it },
-                        label = { Text("Mobile") },
+                        label = { Text("Phone") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                         modifier = Modifier.weight(1f).testTag("vc_mobile_input"),
                     )
                     OutlinedTextField(
-                        value = gstin,
-                        onValueChange = { gstin = it.uppercase() },
-                        label = { Text("GSTIN (Optional)") },
+                        value = cityState,
+                        onValueChange = { cityState = it },
+                        label = { Text("City & State") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f).testTag("vc_gstin_input"),
+                        modifier = Modifier.weight(1f).testTag("vc_city_state_input"),
                     )
                 }
                 OutlinedTextField(
@@ -318,13 +393,6 @@ fun VisitingCardSection(
                     label = { Text("Shop / Office Address") },
                     maxLines = 2,
                     modifier = Modifier.fillMaxWidth().testTag("vc_address_input"),
-                )
-                OutlinedTextField(
-                    value = cityState,
-                    onValueChange = { cityState = it },
-                    label = { Text("City & State") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("vc_city_state_input"),
                 )
             }
         }
@@ -359,7 +427,6 @@ private fun VisitingCardDesignThumb(
             modifier = Modifier.padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // Mini schematic preview of each simple card layout
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -369,45 +436,122 @@ private fun VisitingCardDesignThumb(
                     .border(0.8.dp, Color(0xFFCBD5E1), RoundedCornerShape(8.dp)),
             ) {
                 when (design) {
-                    VisitingCardDesign.CLASSIC_GST -> {
-                        Box(Modifier.fillMaxWidth().height(20.dp).background(primary))
-                        Box(Modifier.fillMaxWidth().padding(top = 20.dp).height(3.dp).background(accent))
-                        Box(
-                            Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .background(primary),
-                        )
-                    }
-                    VisitingCardDesign.SIMPLE_LEDGER -> {
+                    VisitingCardDesign.CLEAN_WHITE_BLUE -> {
                         Row(Modifier.fillMaxSize()) {
-                            Box(Modifier.width(8.dp).height(62.dp).background(primary))
-                            Box(Modifier.width(3.dp).height(62.dp).background(accent))
+                            Box(Modifier.width(10.dp).fillMaxHeight().background(primary))
+                            Box(Modifier.width(3.dp).fillMaxHeight().background(accent.copy(alpha = 0.5f)))
                         }
                     }
-                    VisitingCardDesign.ROYAL_NAVY -> {
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .padding(5.dp)
-                                .border(1.2.dp, accent, RoundedCornerShape(5.dp)),
-                        )
+                    VisitingCardDesign.MINIMAL_RECEIPT -> {
+                        Column(
+                            Modifier.fillMaxSize().padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(Modifier.fillMaxWidth().height(3.dp).background(primary))
+                            Box(Modifier.fillMaxWidth(0.75f).height(2.dp).background(accent.copy(alpha = 0.5f)))
+                            Box(Modifier.fillMaxWidth(0.60f).height(2.dp).background(accent.copy(alpha = 0.4f)))
+                            Box(Modifier.fillMaxWidth(0.80f).height(2.dp).background(accent.copy(alpha = 0.4f)))
+                        }
                     }
-                    VisitingCardDesign.VYAPAR_SAFFRON -> {
-                        Box(Modifier.fillMaxWidth().height(22.dp).background(primary))
+                    VisitingCardDesign.SOFT_GREEN_WHITE -> {
+                        Box(Modifier.fillMaxWidth().height(8.dp).background(primary))
+                        Row(
+                            Modifier.align(Alignment.CenterStart).padding(start = 10.dp, top = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            repeat(3) {
+                                Box(Modifier.size(10.dp).clip(CircleShape).background(accent))
+                            }
+                        }
+                    }
+                    VisitingCardDesign.MODERN_DARK -> {
+                        Box(Modifier.fillMaxWidth().height(5.dp).background(accent))
                         Box(
                             Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .height(10.dp)
+                                .align(Alignment.CenterStart)
+                                .padding(start = 10.dp)
+                                .width(34.dp)
+                                .height(4.dp)
                                 .background(accent),
                         )
                     }
-                    VisitingCardDesign.EMERALD_PRO -> {
+                    VisitingCardDesign.TWO_TONE_SPLIT -> {
                         Row(Modifier.fillMaxSize()) {
-                            Box(Modifier.width(42.dp).height(62.dp).background(primary))
-                            Box(Modifier.width(3.dp).height(62.dp).background(accent))
+                            Box(Modifier.width(50.dp).fillMaxHeight().background(primary))
+                        }
+                    }
+                    VisitingCardDesign.QR_CODE_CARD -> {
+                        Box(Modifier.fillMaxWidth().height(5.dp).background(primary))
+                        Icon(
+                            imageVector = Icons.Filled.QrCode2,
+                            contentDescription = null,
+                            tint = primary,
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .padding(end = 10.dp, top = 4.dp)
+                                .size(30.dp),
+                        )
+                    }
+                    VisitingCardDesign.VERTICAL_MOBILE -> {
+                        Box(
+                            Modifier
+                                .align(Alignment.Center)
+                                .width(36.dp)
+                                .height(52.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color.White)
+                                .border(1.dp, Color(0xFFCBD5E1), RoundedCornerShape(6.dp)),
+                        ) {
+                            Box(Modifier.fillMaxWidth().height(20.dp).background(primary))
+                        }
+                    }
+                    VisitingCardDesign.WARM_ORANGE_WHITE -> {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .size(26.dp)
+                                .background(primary, RoundedCornerShape(bottomStart = 20.dp)),
+                        )
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .background(primary),
+                        )
+                    }
+                    VisitingCardDesign.ICON_ROW_BUSINESS -> {
+                        Row(
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(18.dp)
+                                .background(Color(0xFFF1F5F9))
+                                .padding(horizontal = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            repeat(4) {
+                                Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
+                            }
+                        }
+                    }
+                    VisitingCardDesign.SOFT_GRAY_TEAL -> {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .padding(6.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color.White),
+                        ) {
+                            Box(
+                                Modifier
+                                    .padding(4.dp)
+                                    .width(5.dp)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(primary),
+                            )
                         }
                     }
                 }

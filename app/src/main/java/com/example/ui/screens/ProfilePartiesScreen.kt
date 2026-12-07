@@ -100,6 +100,8 @@ import com.example.billing.SubscriptionPlanOption
 import com.example.billing.UserTier
 import com.example.model.AppSubscriptionSettings
 import com.example.model.BusinessProfile
+import com.example.model.InventoryItem
+import com.example.model.Invoice
 import com.example.model.InvoiceTemplate
 import com.example.model.Party
 import com.example.model.PartyType
@@ -176,6 +178,8 @@ fun ProfilePartiesScreen(
     onCompleteQuickProfile: (firmName: String, mobileNumber: String) -> Unit = { _, _ -> },
     onDeleteAccount: () -> Unit = {},
     onShowMessage: (String) -> Unit = {},
+    inventoryItems: List<InventoryItem> = emptyList(),
+    invoices: List<Invoice> = emptyList(),
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -477,13 +481,13 @@ fun ProfilePartiesScreen(
                         testTag = "settings_tab_profile",
                     )
 
-                    // 2. Visiting Card Tab (5 Simple Invoice-Style Business Card Designs)
+                    // 2. Visiting Card Tab (10 Simple Non-GST Business Card Designs)
                     SettingsMenuTile(
                         icon = Icons.Filled.Badge,
                         iconTint = MaterialTheme.colorScheme.secondary,
                         iconBg = MaterialTheme.colorScheme.secondaryContainer,
                         title = "Visiting Card (विज़िटिंग कार्ड)",
-                        subtitle = "5 simple business card designs • Share on WhatsApp & Download PNG",
+                        subtitle = "10 simple designs • Auto-detects your items • Share & Save PNG",
                         onClick = { activeSection = SettingsSection.VISITING_CARD },
                         testTag = "settings_tab_visiting_card",
                     )
@@ -601,6 +605,8 @@ fun ProfilePartiesScreen(
             SettingsSection.VISITING_CARD -> {
                 VisitingCardSection(
                     profile = currentProfile,
+                    inventoryItems = inventoryItems,
+                    invoices = invoices,
                     fallbackOwnerName = userDisplayName,
                     fallbackEmail = userEmail,
                     onShowMessage = onShowMessage,

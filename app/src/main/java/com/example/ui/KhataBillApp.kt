@@ -829,6 +829,8 @@ fun KhataBillApp(
                                 }
                             },
                             onShowMessage = viewModel::showMessage,
+                            inventoryItems = (inventoryState as? UiState.Success)?.data ?: emptyList(),
+                            invoices = (invoicesState as? UiState.Success)?.data ?: emptyList(),
                         )
                     }
                     }

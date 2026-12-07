@@ -9,6 +9,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
@@ -16,114 +17,17 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.util.Base64
 import androidx.core.content.FileProvider
-import com.example.model.BusinessProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
-enum class VisitingCardDesign(
-    val id: String,
-    val title: String,
-    val subtitle: String,
-    val primaryColorInt: Int,
-    val accentColorInt: Int,
-    val bgColorInt: Int,
-    val isDark: Boolean,
-) {
-    CLASSIC_GST(
-        id = "CLASSIC_GST",
-        title = "Classic GST",
-        subtitle = "Invoice style clean header",
-        primaryColorInt = 0xFF0F294A.toInt(),
-        accentColorInt = 0xFFD97706.toInt(),
-        bgColorInt = 0xFFFFFFFF.toInt(),
-        isDark = false,
-    ),
-    SIMPLE_LEDGER(
-        id = "SIMPLE_LEDGER",
-        title = "Simple Ledger",
-        subtitle = "Minimal left accent stripe",
-        primaryColorInt = 0xFF1E3A5F.toInt(),
-        accentColorInt = 0xFF0F766E.toInt(),
-        bgColorInt = 0xFFFAFAFA.toInt(),
-        isDark = false,
-    ),
-    ROYAL_NAVY(
-        id = "ROYAL_NAVY",
-        title = "Royal Navy",
-        subtitle = "Dark executive & gold",
-        primaryColorInt = 0xFF0B1F3A.toInt(),
-        accentColorInt = 0xFFF59E0B.toInt(),
-        bgColorInt = 0xFF0F294A.toInt(),
-        isDark = true,
-    ),
-    VYAPAR_SAFFRON(
-        id = "VYAPAR_SAFFRON",
-        title = "Vyapar Saffron",
-        subtitle = "Bold Indian trade banner",
-        primaryColorInt = 0xFFB45309.toInt(),
-        accentColorInt = 0xFF0F294A.toInt(),
-        bgColorInt = 0xFFFFFBF5.toInt(),
-        isDark = false,
-    ),
-    EMERALD_PRO(
-        id = "EMERALD_PRO",
-        title = "Emerald Pro",
-        subtitle = "Split clean corporate card",
-        primaryColorInt = 0xFF065F46.toInt(),
-        accentColorInt = 0xFF10B981.toInt(),
-        bgColorInt = 0xFFFFFFFF.toInt(),
-        isDark = false,
-    ),
-}
-
-data class VisitingCardData(
-    val companyName: String,
-    val ownerName: String,
-    val tagline: String,
-    val mobile: String,
-    val email: String,
-    val gstin: String,
-    val address: String,
-    val cityState: String,
-    val logoBase64: String = "",
-) {
-    companion object {
-        fun fromProfile(profile: BusinessProfile?, fallbackName: String = "", fallbackEmail: String = ""): VisitingCardData {
-            val firm = profile?.effectiveFirmName()?.takeIf { it.isNotBlank() && !it.equals("My Business", ignoreCase = true) }
-                ?: profile?.companyName?.takeIf { it.isNotBlank() }
-                ?: "YOUR BUSINESS NAME"
-            val phone = profile?.mobile?.trim()?.takeIf { it.isNotBlank() }
-                ?: profile?.mobileNumber?.trim()?.takeIf { it.isNotBlank() }
-                ?: ""
-            val cityStateParts = listOfNotNull(
-                profile?.city?.trim()?.takeIf { it.isNotBlank() },
-                profile?.state?.trim()?.takeIf { it.isNotBlank() },
-            ).joinToString(", ")
-            val owner = profile?.signatoryName
-                ?.trim()
-                ?.takeIf { it.isNotBlank() && !it.equals("Authorised Signatory", ignoreCase = true) }
-                ?: fallbackName.trim()
-            return VisitingCardData(
-                companyName = firm,
-                ownerName = owner,
-                tagline = "GST Billing & Quality Business Services",
-                mobile = phone,
-                email = profile?.email?.trim()?.ifBlank { fallbackEmail.trim() } ?: fallbackEmail.trim(),
-                gstin = profile?.gstin?.trim()?.uppercase(Locale.US).orEmpty(),
-                address = profile?.address?.trim().orEmpty(),
-                cityState = cityStateParts,
-                logoBase64 = profile?.logoBase64.orEmpty(),
-            )
-        }
-    }
-}
-
 object VisitingCardRenderer {
 
-    const val CARD_WIDTH_PX = 1400
-    const val CARD_HEIGHT_PX = 800
+    const val LANDSCAPE_W = 1400
+    const val LANDSCAPE_H = 800
+    const val PORTRAIT_W = 860
+    const val PORTRAIT_H = 1280
 
     fun decodeLogo(logoBase64: String): Bitmap? {
         if (logoBase64.isBlank()) return null
@@ -136,329 +40,446 @@ object VisitingCardRenderer {
     fun renderBitmap(
         data: VisitingCardData,
         design: VisitingCardDesign,
-        width: Int = CARD_WIDTH_PX,
-        height: Int = CARD_HEIGHT_PX,
+        scale: Float = 1f,
     ): Bitmap {
-        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val baseW = if (design.isPortrait) PORTRAIT_W else LANDSCAPE_W
+        val baseH = if (design.isPortrait) PORTRAIT_H else LANDSCAPE_H
+        val w = (baseW * scale).toInt().coerceAtLeast(320)
+        val h = (baseH * scale).toInt().coerceAtLeast(320)
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
+        canvas.scale(w / baseW.toFloat(), h / baseH.toFloat())
         val logo = decodeLogo(data.logoBase64)
 
         when (design) {
-            VisitingCardDesign.CLASSIC_GST -> drawClassicGst(canvas, data, logo, width.toFloat(), height.toFloat())
-            VisitingCardDesign.SIMPLE_LEDGER -> drawSimpleLedger(canvas, data, logo, width.toFloat(), height.toFloat())
-            VisitingCardDesign.ROYAL_NAVY -> drawRoyalNavy(canvas, data, logo, width.toFloat(), height.toFloat())
-            VisitingCardDesign.VYAPAR_SAFFRON -> drawVyaparSaffron(canvas, data, logo, width.toFloat(), height.toFloat())
-            VisitingCardDesign.EMERALD_PRO -> drawEmeraldPro(canvas, data, logo, width.toFloat(), height.toFloat())
+            VisitingCardDesign.CLEAN_WHITE_BLUE -> drawCleanWhiteBlue(canvas, data, logo, baseW.toFloat(), baseH.toFloat())
+            VisitingCardDesign.MINIMAL_RECEIPT -> drawMinimalReceipt(canvas, data, logo, baseW.toFloat(), baseH.toFloat())
+            VisitingCardDesign.SOFT_GREEN_WHITE -> drawSoftGreenWhite(canvas, data, logo, baseW.toFloat(), baseH.toFloat())
+            VisitingCardDesign.MODERN_DARK -> drawModernDark(canvas, data, logo, baseW.toFloat(), baseH.toFloat())
+            VisitingCardDesign.TWO_TONE_SPLIT -> drawTwoToneSplit(canvas, data, logo, baseW.toFloat(), baseH.toFloat())
+            VisitingCardDesign.QR_CODE_CARD -> drawQrCodeCard(canvas, data, logo, baseW.toFloat(), baseH.toFloat())
+            VisitingCardDesign.VERTICAL_MOBILE -> drawVerticalMobile(canvas, data, logo, baseW.toFloat(), baseH.toFloat())
+            VisitingCardDesign.WARM_ORANGE_WHITE -> drawWarmOrangeWhite(canvas, data, logo, baseW.toFloat(), baseH.toFloat())
+            VisitingCardDesign.ICON_ROW_BUSINESS -> drawIconRowBusiness(canvas, data, logo, baseW.toFloat(), baseH.toFloat())
+            VisitingCardDesign.SOFT_GRAY_TEAL -> drawSoftGrayTeal(canvas, data, logo, baseW.toFloat(), baseH.toFloat())
         }
         return bmp
     }
 
-    // 1. Classic GST — Clean white invoice-style header & neat structured details
-    private fun drawClassicGst(canvas: Canvas, data: VisitingCardData, logo: Bitmap?, w: Float, h: Float) {
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-        canvas.drawRect(0f, 0f, w, h, bgPaint)
+    // 1. Clean White & Blue: White background, soft blue left bar, minimal document icon/logo, clean contact
+    private fun drawCleanWhiteBlue(canvas: Canvas, data: VisitingCardData, logo: Bitmap?, w: Float, h: Float) {
+        fillBg(canvas, w, h, Color.WHITE)
+        canvas.drawRect(0f, 0f, 44f, h, paintFill(0xFF2563EB.toInt()))
+        canvas.drawRect(44f, 0f, 56f, h, paintFill(0xFFBFDBFE.toInt()))
+        drawSubtleBorder(canvas, w, h)
 
-        // Outer crisp invoice border
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFCBD5E1.toInt()
-            style = Paint.Style.STROKE
-            strokeWidth = 6f
-        }
-        canvas.drawRect(18f, 18f, w - 18f, h - 18f, borderPaint)
-
-        // Top navy banner
-        val headerH = h * 0.34f
-        val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(0f, 0f, w, headerH, 0xFF0F294A.toInt(), 0xFF1E3A5F.toInt(), Shader.TileMode.CLAMP)
-        }
-        canvas.drawRect(18f, 18f, w - 18f, headerH, headerPaint)
-
-        // Gold accent hairline
-        val goldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFD97706.toInt() }
-        canvas.drawRect(18f, headerH, w - 18f, headerH + 10f, goldPaint)
-
-        val textStartX = if (logo != null) {
-            drawFramedLogo(canvas, logo, RectF(64f, 62f, 224f, 222f), borderColor = 0xFFD97706.toInt())
-            258f
+        val x = 104f
+        if (logo != null) {
+            drawFramedLogo(canvas, logo, RectF(x, 66f, x + 116f, 182f), 0xFFBFDBFE.toInt())
         } else {
-            68f
+            drawMinimalDocBadge(canvas, RectF(x, 66f, x + 108f, 174f), 0xFFEFF6FF.toInt(), 0xFF2563EB.toInt())
         }
 
-        // Company Name & Tagline inside header
-        val titlePaint = boldPaint(54f, Color.WHITE)
-        drawFittedText(canvas, data.companyName.uppercase(Locale.US), textStartX, 134f, w - textStartX - 64f, titlePaint)
-        if (data.tagline.isNotBlank()) {
-            val tagPaint = regularPaint(27f, 0xFFFDE68A.toInt())
-            drawFittedText(canvas, data.tagline, textStartX, 188f, w - textStartX - 64f, tagPaint)
-        }
-        if (data.gstin.isNotBlank()) {
-            val gstPaint = boldPaint(24f, 0xFFE2E8F0.toInt())
-            drawFittedText(canvas, "GSTIN: ${data.gstin}", textStartX, 232f, w - textStartX - 64f, gstPaint)
-        }
+        val titleX = x + 144f
+        drawFittedText(canvas, data.companyName.uppercase(Locale.US), titleX, 120f, w - titleX - 64f, boldPaint(46f, 0xFF0F172A.toInt()))
+        drawFittedText(canvas, data.tagline, titleX, 168f, w - titleX - 64f, regularPaint(27f, 0xFF2563EB.toInt()))
 
-        // Body section
-        var y = headerH + 86f
+        canvas.drawLine(x, 224f, w - 64f, 224f, paintStroke(0xFFE2E8F0.toInt(), 3f))
+
+        var y = 296f
         if (data.ownerName.isNotBlank()) {
-            val ownerPaint = boldPaint(38f, 0xFF0F172A.toInt())
-            drawFittedText(canvas, data.ownerName, 68f, y, w - 136f, ownerPaint)
-            y += 58f
+            drawFittedText(canvas, data.ownerName, x, y, w - x - 64f, boldPaint(38f, 0xFF1E293B.toInt()))
+            y += 66f
         }
-
-        val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFE2E8F0.toInt()
-            strokeWidth = 3f
-        }
-        canvas.drawLine(68f, y - 18f, w - 68f, y - 18f, dividerPaint)
-        y += 28f
-
-        drawContactRows(
-            canvas = canvas,
-            data = data,
-            startX = 68f,
-            startY = y,
-            maxW = w - 136f,
-            labelColor = 0xFF0F294A.toInt(),
-            valueColor = 0xFF1E293B.toInt(),
-            lineSpacing = 58f,
-        )
-
-        // Bottom strip
-        canvas.drawRect(18f, h - 38f, w - 18f, h - 18f, Paint().apply { color = 0xFF0F294A.toInt() })
+        drawCleanContactList(canvas, data, x, y, w - x - 64f, 0xFF2563EB.toInt(), 0xFF334155.toInt(), 64f)
     }
 
-    // 2. Simple Ledger — Ultra-clean minimalist white card with vertical navy/teal stripe
-    private fun drawSimpleLedger(canvas: Canvas, data: VisitingCardData, logo: Bitmap?, w: Float, h: Float) {
-        canvas.drawRect(0f, 0f, w, h, Paint().apply { color = 0xFFFAFAFA.toInt() })
+    // 2. Minimal Receipt Style: Crisp off-white invoice slip with neat horizontal lines & real sold item rows
+    private fun drawMinimalReceipt(canvas: Canvas, data: VisitingCardData, logo: Bitmap?, w: Float, h: Float) {
+        fillBg(canvas, w, h, 0xFFFDFCF9.toInt())
+        canvas.drawRect(24f, 24f, w - 24f, h - 24f, paintStroke(0xFFCBD5E1.toInt(), 3f))
 
-        // Left vertical dual stripe
-        canvas.drawRect(0f, 0f, 44f, h, Paint().apply { color = 0xFF0F294A.toInt() })
-        canvas.drawRect(44f, 0f, 58f, h, Paint().apply { color = 0xFF0F766E.toInt() })
-
-        // Subtle card frame
-        canvas.drawRect(
-            0f,
-            0f,
-            w,
-            h,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFFE2E8F0.toInt()
-                style = Paint.Style.STROKE
-                strokeWidth = 4f
-            },
-        )
-
-        val contentX = 110f
-        val maxContentW = w - contentX - 70f
-
-        if (logo != null) {
-            drawFramedLogo(canvas, logo, RectF(w - 240f, 64f, w - 72f, 232f), borderColor = 0xFFCBD5E1.toInt())
+        val x = 72f
+        val rightX = w - 72f
+        val topTextX = if (logo != null) {
+            drawFramedLogo(canvas, logo, RectF(x, 54f, x + 106f, 160f), 0xFFCBD5E1.toInt())
+            x + 132f
+        } else {
+            x
         }
 
-        val titleMaxW = if (logo != null) maxContentW - 210f else maxContentW
-        drawFittedText(canvas, data.companyName.uppercase(Locale.US), contentX, 134f, titleMaxW, boldPaint(54f, 0xFF0F294A.toInt()))
-        if (data.tagline.isNotBlank()) {
-            drawFittedText(canvas, data.tagline, contentX, 186f, titleMaxW, regularPaint(27f, 0xFF0F766E.toInt()))
-        }
-        if (data.ownerName.isNotBlank()) {
-            drawFittedText(canvas, data.ownerName, contentX, 246f, titleMaxW, boldPaint(34f, 0xFF334155.toInt()))
+        drawFittedText(canvas, data.companyName.uppercase(Locale.US), topTextX, 108f, rightX - topTextX, boldPaint(44f, 0xFF0F172A.toInt()))
+        val sub = data.ownerName.ifBlank { data.tagline }
+        drawFittedText(canvas, sub, topTextX, 152f, rightX - topTextX, regularPaint(26f, 0xFF475569.toInt()))
+
+        // Neat horizontal divider line (invoice slip header)
+        canvas.drawLine(x, 190f, rightX, 190f, paintStroke(0xFF0F172A.toInt(), 4f))
+
+        // Left column: Real items / services rows (invoice item slip style)
+        val midX = w * 0.50f
+        canvas.drawText("ITEMS & SERVICES", x, 244f, boldPaint(22f, 0xFF64748B.toInt()))
+        canvas.drawLine(x, 260f, midX - 34f, 260f, paintStroke(0xFFE2E8F0.toInt(), 2.5f))
+
+        val itemsToShow = data.featuredItems.take(4).ifEmpty { listOf("Quality Supply", "Wholesale Rates", "Timely Delivery") }
+        var iy = 318f
+        itemsToShow.forEachIndexed { idx, item ->
+            canvas.drawText("0${idx + 1}.", x, iy, boldPaint(26f, 0xFF0F294A.toInt()))
+            drawFittedText(canvas, item, x + 56f, iy, midX - x - 96f, boldPaint(28f, 0xFF1E293B.toInt()))
+            canvas.drawLine(x, iy + 22f, midX - 34f, iy + 22f, paintStroke(0xFFE2E8F0.toInt(), 2f))
+            iy += 82f
         }
 
-        // Clean hairline
-        canvas.drawLine(contentX, 294f, w - 72f, 294f, Paint().apply { color = 0xFFCBD5E1.toInt(); strokeWidth = 3f })
+        // Vertical receipt divider
+        canvas.drawLine(midX, 224f, midX, h - 68f, paintStroke(0xFFE2E8F0.toInt(), 3f))
 
-        drawContactRows(
-            canvas = canvas,
-            data = data,
-            startX = contentX,
-            startY = 368f,
-            maxW = maxContentW,
-            labelColor = 0xFF0F766E.toInt(),
-            valueColor = 0xFF0F172A.toInt(),
-            includeGstin = true,
-            lineSpacing = 66f,
-        )
+        // Right column: Contact block
+        val rx = midX + 36f
+        canvas.drawText("CONTACT DETAILS", rx, 244f, boldPaint(22f, 0xFF64748B.toInt()))
+        canvas.drawLine(rx, 260f, rightX, 260f, paintStroke(0xFFE2E8F0.toInt(), 2.5f))
+        drawCleanContactList(canvas, data, rx, 324f, rightX - rx, 0xFF0F172A.toInt(), 0xFF334155.toInt(), 70f, labelColW = 128f)
     }
 
-    // 3. Royal Navy — Executive dark navy card with gold border accents
-    private fun drawRoyalNavy(canvas: Canvas, data: VisitingCardData, logo: Bitmap?, w: Float, h: Float) {
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(0f, 0f, w, h, 0xFF0A192F.toInt(), 0xFF17365D.toInt(), Shader.TileMode.CLAMP)
+    // 3. Soft Green & White: White card, gentle green accent stripe, minimal check icons on real items
+    private fun drawSoftGreenWhite(canvas: Canvas, data: VisitingCardData, logo: Bitmap?, w: Float, h: Float) {
+        fillBg(canvas, w, h, Color.WHITE)
+        canvas.drawRect(0f, 0f, w, 24f, paintFill(0xFF16A34A.toInt()))
+        canvas.drawRect(0f, 24f, w, 34f, paintFill(0xFFBBF7D0.toInt()))
+        drawSubtleBorder(canvas, w, h)
+
+        val x = 76f
+        val logoOffset = if (logo != null) {
+            drawFramedLogo(canvas, logo, RectF(w - 216f, 68f, w - 76f, 208f), 0xFFBBF7D0.toInt())
+            170f
+        } else {
+            0f
         }
-        canvas.drawRect(0f, 0f, w, h, bgPaint)
 
-        // Gold inner frame
-        val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFF59E0B.toInt()
-            style = Paint.Style.STROKE
-            strokeWidth = 4f
+        drawFittedText(canvas, data.companyName.uppercase(Locale.US), x, 128f, w - x - 76f - logoOffset, boldPaint(48f, 0xFF14532D.toInt()))
+        if (data.ownerName.isNotBlank()) {
+            drawFittedText(canvas, data.ownerName, x, 182f, w - x - 76f - logoOffset, boldPaint(32f, 0xFF1E293B.toInt()))
         }
-        canvas.drawRoundRect(RectF(28f, 28f, w - 28f, h - 28f), 18f, 18f, framePaint)
 
-        // Soft geometric highlight arc top-right
-        val decoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x16F59E0B }
-        canvas.drawCircle(w - 80f, 80f, 240f, decoPaint)
+        // Checkmark pills for real items sold
+        val checkItems = data.featuredItems.take(3)
+        var chipX = x
+        val chipY = 236f
+        for (item in checkItems) {
+            val labelPaint = boldPaint(24f, 0xFF166534.toInt())
+            val textW = labelPaint.measureText(item).coerceAtMost(350f)
+            val pillW = textW + 72f
+            if (chipX + pillW > w - 64f) break
+            canvas.drawRoundRect(RectF(chipX, chipY, chipX + pillW, chipY + 56f), 28f, 28f, paintFill(0xFFF0FDF4.toInt()))
+            canvas.drawRoundRect(RectF(chipX, chipY, chipX + pillW, chipY + 56f), 28f, 28f, paintStroke(0xFF86EFAC.toInt(), 2.5f))
+            drawCheckCircle(canvas, chipX + 28f, chipY + 28f, 15f, 0xFF16A34A.toInt())
+            drawFittedText(canvas, item, chipX + 54f, chipY + 37f, textW + 4f, labelPaint)
+            chipX += pillW + 18f
+        }
 
-        val leftX = 80f
+        canvas.drawLine(x, 336f, w - 76f, 336f, paintStroke(0xFFE2E8F0.toInt(), 3f))
+        drawCleanContactList(canvas, data, x, 412f, w - x - 76f, 0xFF16A34A.toInt(), 0xFF1E293B.toInt(), 68f)
+    }
+
+    // 4. Modern Dark: Matte charcoal background, white & sky-blue text, minimal receipt icon
+    private fun drawModernDark(canvas: Canvas, data: VisitingCardData, logo: Bitmap?, w: Float, h: Float) {
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(0f, 0f, w, h, 0xFF181E25.toInt(), 0xFF232C37.toInt(), Shader.TileMode.CLAMP)
+        }
+        canvas.drawRect(0f, 0f, w, h, bg)
+        canvas.drawRect(0f, 0f, w, 12f, paintFill(0xFF38BDF8.toInt()))
+
+        // Subtle sky-blue geometric corner glow
+        canvas.drawCircle(w - 90f, 90f, 210f, paintFill(0x1438BDF8))
+
+        val x = 80f
         if (logo != null) {
-            drawFramedLogo(canvas, logo, RectF(w - 252f, 72f, w - 84f, 240f), borderColor = 0xFFF59E0B.toInt())
-        }
-        val titleMaxW = if (logo != null) w - 360f else w - 160f
-
-        drawFittedText(canvas, data.companyName.uppercase(Locale.US), leftX, 140f, titleMaxW, boldPaint(54f, Color.WHITE))
-        if (data.tagline.isNotBlank()) {
-            drawFittedText(canvas, data.tagline, leftX, 194f, titleMaxW, regularPaint(27f, 0xFFFCD34D.toInt()))
+            drawFramedLogo(canvas, logo, RectF(w - 226f, 70f, w - 80f, 216f), 0xFF38BDF8.toInt())
+        } else {
+            drawMinimalDocBadge(canvas, RectF(w - 200f, 74f, w - 80f, 194f), 0xFF2B3644.toInt(), 0xFF38BDF8.toInt())
         }
 
-        // Gold short bar
-        canvas.drawRect(leftX, 228f, leftX + 220f, 236f, Paint().apply { color = 0xFFF59E0B.toInt() })
+        val maxTitleW = w - x - 260f
+        drawFittedText(canvas, data.companyName.uppercase(Locale.US), x, 134f, maxTitleW, boldPaint(50f, Color.WHITE))
+        drawFittedText(canvas, data.tagline, x, 188f, maxTitleW, regularPaint(28f, 0xFF38BDF8.toInt()))
+
+        canvas.drawRect(x, 224f, x + 160f, 232f, paintFill(0xFF38BDF8.toInt()))
 
         var y = 304f
         if (data.ownerName.isNotBlank()) {
-            drawFittedText(canvas, data.ownerName, leftX, y, w - 160f, boldPaint(38f, 0xFFF8FAFC.toInt()))
+            drawFittedText(canvas, data.ownerName, x, y, w - x - 80f, boldPaint(38f, 0xFFF1F5F9.toInt()))
             y += 66f
         }
-
-        drawContactRows(
-            canvas = canvas,
-            data = data,
-            startX = leftX,
-            startY = y,
-            maxW = w - 160f,
-            labelColor = 0xFFF59E0B.toInt(),
-            valueColor = 0xFFE2E8F0.toInt(),
-            includeGstin = true,
-            lineSpacing = 62f,
-        )
+        drawCleanContactList(canvas, data, x, y, w - x - 80f, 0xFF38BDF8.toInt(), 0xFFE2E8F0.toInt(), 64f)
     }
 
-    // 4. Vyapar Saffron — Warm ivory card with bold Indian saffron header & navy footer
-    private fun drawVyaparSaffron(canvas: Canvas, data: VisitingCardData, logo: Bitmap?, w: Float, h: Float) {
-        canvas.drawRect(0f, 0f, w, h, Paint().apply { color = 0xFFFFFBF5.toInt() })
-
-        // Top saffron header
-        val topH = 250f
-        val topPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(0f, 0f, w, topH, 0xFFC2410C.toInt(), 0xFFD97706.toInt(), Shader.TileMode.CLAMP)
+    // 5. Two-Tone Split: Left half soft indigo, right half pure white, clean typography & emblem
+    private fun drawTwoToneSplit(canvas: Canvas, data: VisitingCardData, logo: Bitmap?, w: Float, h: Float) {
+        fillBg(canvas, w, h, Color.WHITE)
+        val splitX = w * 0.43f
+        val leftGrad = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(0f, 0f, splitX, h, 0xFF3730A3.toInt(), 0xFF4F46E5.toInt(), Shader.TileMode.CLAMP)
         }
-        canvas.drawRect(0f, 0f, w, topH, topPaint)
+        canvas.drawRect(0f, 0f, splitX, h, leftGrad)
+        drawSubtleBorder(canvas, w, h)
 
-        val textX = if (logo != null) {
-            drawFramedLogo(canvas, logo, RectF(58f, 44f, 214f, 200f), borderColor = Color.WHITE)
-            248f
-        } else {
-            68f
-        }
-        drawFittedText(canvas, data.companyName.uppercase(Locale.US), textX, 122f, w - textX - 58f, boldPaint(54f, Color.WHITE))
-        if (data.tagline.isNotBlank()) {
-            drawFittedText(canvas, data.tagline, textX, 178f, w - textX - 58f, regularPaint(28f, 0xFFFEF3C7.toInt()))
-        }
-        if (data.ownerName.isNotBlank()) {
-            drawFittedText(canvas, "Prop. / Contact: ${data.ownerName}", textX, 224f, w - textX - 58f, boldPaint(25f, Color.WHITE))
-        }
-
-        // Body contact details
-        drawContactRows(
-            canvas = canvas,
-            data = data,
-            startX = 68f,
-            startY = 330f,
-            maxW = w - 136f,
-            labelColor = 0xFFB45309.toInt(),
-            valueColor = 0xFF1E293B.toInt(),
-            includeGstin = true,
-            lineSpacing = 68f,
-        )
-
-        // Bottom navy strip with GSTIN or City highlight
-        val footerH = 82f
-        canvas.drawRect(0f, h - footerH, w, h, Paint().apply { color = 0xFF0F294A.toInt() })
-        val footerText = listOfNotNull(
-            data.gstin.takeIf { it.isNotBlank() }?.let { "GSTIN: $it" },
-            data.cityState.takeIf { it.isNotBlank() },
-        ).joinToString("   •   ").ifBlank { data.companyName }
-        val footPaint = boldPaint(27f, 0xFFFDE68A.toInt()).apply { textAlign = Paint.Align.CENTER }
-        canvas.drawText(footerText, w / 2f, h - 30f, footPaint)
-    }
-
-    // 5. Emerald Pro — Modern split card (left emerald identity panel + right clean white contact panel)
-    private fun drawEmeraldPro(canvas: Canvas, data: VisitingCardData, logo: Bitmap?, w: Float, h: Float) {
-        canvas.drawRect(0f, 0f, w, h, Paint().apply { color = Color.WHITE })
-
-        val leftW = w * 0.37f
-        val panelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(0f, 0f, leftW, h, 0xFF064E3B.toInt(), 0xFF0F766E.toInt(), Shader.TileMode.CLAMP)
-        }
-        canvas.drawRect(0f, 0f, leftW, h, panelPaint)
-        canvas.drawRect(leftW, 0f, leftW + 10f, h, Paint().apply { color = 0xFF10B981.toInt() })
-
-        // Left identity column
-        val centerX = leftW / 2f
+        val cx = splitX / 2f
         if (logo != null) {
-            drawFramedLogo(canvas, logo, RectF(centerX - 88f, 120f, centerX + 88f, 296f), borderColor = 0xFFA7F3D0.toInt())
+            drawFramedLogo(canvas, logo, RectF(cx - 86f, 118f, cx + 86f, 290f), 0xFFC7D2FE.toInt())
         } else {
-            val initials = data.companyName
-                .split(" ")
-                .filter { it.isNotBlank() }
-                .take(2)
-                .joinToString("") { it.first().uppercaseChar().toString() }
-                .ifBlank { "KB" }
-            val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x26FFFFFF }
-            canvas.drawCircle(centerX, 210f, 90f, circlePaint)
-            val initPaint = boldPaint(70f, Color.WHITE).apply { textAlign = Paint.Align.CENTER }
-            canvas.drawText(initials, centerX, 236f, initPaint)
+            drawMinimalDocBadge(canvas, RectF(cx - 72f, 132f, cx + 72f, 276f), 0x29FFFFFF, Color.WHITE)
         }
 
-        val leftFirmPaint = boldPaint(36f, Color.WHITE).apply { textAlign = Paint.Align.CENTER }
-        drawWrappedCenteredText(canvas, data.companyName.uppercase(Locale.US), centerX, 385f, leftW - 60f, leftFirmPaint, 46f)
+        val firmPaint = boldPaint(38f, Color.WHITE).apply { textAlign = Paint.Align.CENTER }
+        drawWrappedCenteredText(canvas, data.companyName.uppercase(Locale.US), cx, 384f, splitX - 68f, firmPaint, 48f)
 
-        if (data.tagline.isNotBlank()) {
-            val leftTagPaint = regularPaint(23f, 0xFFA7F3D0.toInt()).apply { textAlign = Paint.Align.CENTER }
-            drawWrappedCenteredText(canvas, data.tagline, centerX, 540f, leftW - 64f, leftTagPaint, 34f)
-        }
+        val tagPaint = regularPaint(24f, 0xFFE0E7FF.toInt()).apply { textAlign = Paint.Align.CENTER }
+        drawWrappedCenteredText(canvas, data.tagline, cx, 558f, splitX - 72f, tagPaint, 34f)
 
-        // Right clean white column
-        val rightX = leftW + 64f
-        val rightMaxW = w - rightX - 54f
-        var y = 136f
+        // Right half pure white
+        val rx = splitX + 64f
+        val rMaxW = w - rx - 56f
+        var y = 148f
         if (data.ownerName.isNotBlank()) {
-            drawFittedText(canvas, data.ownerName, rightX, y, rightMaxW, boldPaint(44f, 0xFF064E3B.toInt()))
-            y += 42f
-            canvas.drawRect(rightX, y, rightX + 140f, y + 6f, Paint().apply { color = 0xFF10B981.toInt() })
+            drawFittedText(canvas, data.ownerName, rx, y, rMaxW, boldPaint(42f, 0xFF1E1B4B.toInt()))
+            y += 38f
+            canvas.drawRect(rx, y, rx + 130f, y + 6f, paintFill(0xFF4F46E5.toInt()))
             y += 74f
         } else {
-            drawFittedText(canvas, "BUSINESS DETAILS", rightX, y, rightMaxW, boldPaint(30f, 0xFF0F766E.toInt()))
-            y += 30f
-            canvas.drawRect(rightX, y, rightX + 140f, y + 6f, Paint().apply { color = 0xFF10B981.toInt() })
+            drawFittedText(canvas, "CONTACT US", rx, y, rMaxW, boldPaint(28f, 0xFF4F46E5.toInt()))
+            y += 28f
+            canvas.drawRect(rx, y, rx + 130f, y + 6f, paintFill(0xFF4F46E5.toInt()))
             y += 74f
         }
-
-        drawContactRows(
-            canvas = canvas,
-            data = data,
-            startX = rightX,
-            startY = y,
-            maxW = rightMaxW,
-            labelColor = 0xFF065F46.toInt(),
-            valueColor = 0xFF0F172A.toInt(),
-            includeGstin = true,
-            lineSpacing = 68f,
-        )
-
-        // Subtle outer border
-        canvas.drawRect(
-            0f,
-            0f,
-            w,
-            h,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFFE2E8F0.toInt()
-                style = Paint.Style.STROKE
-                strokeWidth = 4f
-            },
-        )
+        drawCleanContactList(canvas, data, rx, y, rMaxW, 0xFF4F46E5.toInt(), 0xFF1E293B.toInt(), 68f, labelColW = 132f)
     }
 
-    private fun drawContactRows(
+    // 6. QR Code Card: Clean light background with genuinely scannable QR code on the right
+    private fun drawQrCodeCard(canvas: Canvas, data: VisitingCardData, logo: Bitmap?, w: Float, h: Float) {
+        fillBg(canvas, w, h, 0xFFF8FAFC.toInt())
+        canvas.drawRect(0f, 0f, w, 18f, paintFill(0xFF0F294A.toInt()))
+        drawSubtleBorder(canvas, w, h)
+
+        val x = 72f
+        val qrBoxLeft = w - 410f
+        val leftMaxW = qrBoxLeft - x - 44f
+
+        val titleStartX = if (logo != null) {
+            drawFramedLogo(canvas, logo, RectF(x, 68f, x + 104f, 172f), 0xFFCBD5E1.toInt())
+            x + 128f
+        } else {
+            x
+        }
+
+        drawFittedText(canvas, data.companyName.uppercase(Locale.US), titleStartX, 118f, qrBoxLeft - titleStartX - 36f, boldPaint(42f, 0xFF0F294A.toInt()))
+        drawFittedText(canvas, data.tagline, titleStartX, 162f, qrBoxLeft - titleStartX - 36f, regularPaint(24f, 0xFF2563EB.toInt()))
+
+        canvas.drawLine(x, 214f, qrBoxLeft - 44f, 214f, paintStroke(0xFFE2E8F0.toInt(), 3f))
+
+        var y = 286f
+        if (data.ownerName.isNotBlank()) {
+            drawFittedText(canvas, data.ownerName, x, y, leftMaxW, boldPaint(36f, 0xFF0F172A.toInt()))
+            y += 66f
+        }
+        drawCleanContactList(canvas, data, x, y, leftMaxW, 0xFF0F294A.toInt(), 0xFF334155.toInt(), 64f, labelColW = 132f)
+
+        // Right QR Card panel
+        val panelRect = RectF(qrBoxLeft, 76f, w - 58f, h - 76f)
+        canvas.drawRoundRect(panelRect, 24f, 24f, paintFill(Color.WHITE))
+        canvas.drawRoundRect(panelRect, 24f, 24f, paintStroke(0xFFCBD5E1.toInt(), 3f))
+
+        val qrSize = 270f
+        val qrLeft = panelRect.centerX() - qrSize / 2f
+        val qrTop = panelRect.top + 48f
+        SimpleQrGenerator.drawQrCode(
+            canvas = canvas,
+            content = data.qrTargetUri,
+            dest = RectF(qrLeft, qrTop, qrLeft + qrSize, qrTop + qrSize),
+            darkColor = 0xFF0F294A.toInt(),
+            lightColor = Color.WHITE,
+        )
+
+        val scanLabel = if (data.mobile.isNotBlank()) "Scan to Call" else "Scan Contact"
+        val scanPaint = boldPaint(28f, 0xFF0F294A.toInt()).apply { textAlign = Paint.Align.CENTER }
+        canvas.drawText(scanLabel, panelRect.centerX(), qrTop + qrSize + 56f, scanPaint)
+        val subScan = data.mobile.ifBlank { "Instant Connect" }
+        val subScanPaint = regularPaint(23f, 0xFF64748B.toInt()).apply { textAlign = Paint.Align.CENTER }
+        canvas.drawText(subScan, panelRect.centerX(), qrTop + qrSize + 96f, subScanPaint)
+    }
+
+    // 7. Vertical Mobile Card: Clean portrait card for WhatsApp/mobile viewing with top card frame & items
+    private fun drawVerticalMobile(canvas: Canvas, data: VisitingCardData, logo: Bitmap?, w: Float, h: Float) {
+        fillBg(canvas, w, h, 0xFFF4F6F9.toInt())
+        canvas.drawRoundRect(RectF(28f, 28f, w - 28f, h - 28f), 36f, 36f, paintFill(Color.WHITE))
+        canvas.drawRoundRect(RectF(28f, 28f, w - 28f, h - 28f), 36f, 36f, paintStroke(0xFFE2E8F0.toInt(), 3f))
+
+        // Top rounded navy-blue header block
+        val headerRect = RectF(56f, 56f, w - 56f, 480f)
+        val hdrGrad = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(headerRect.left, headerRect.top, headerRect.right, headerRect.bottom, 0xFF1E3A8A.toInt(), 0xFF2563EB.toInt(), Shader.TileMode.CLAMP)
+        }
+        canvas.drawRoundRect(headerRect, 28f, 28f, hdrGrad)
+
+        val cx = w / 2f
+        if (logo != null) {
+            drawFramedLogo(canvas, logo, RectF(cx - 78f, 96f, cx + 78f, 252f), Color.WHITE)
+        } else {
+            drawMinimalDocBadge(canvas, RectF(cx - 64f, 108f, cx + 64f, 236f), 0x26FFFFFF, Color.WHITE)
+        }
+
+        val firmPaint = boldPaint(42f, Color.WHITE).apply { textAlign = Paint.Align.CENTER }
+        drawWrappedCenteredText(canvas, data.companyName.uppercase(Locale.US), cx, 326f, w - 160f, firmPaint, 50f)
+
+        val tagPaint = regularPaint(26f, 0xFFDBEAFE.toInt()).apply { textAlign = Paint.Align.CENTER }
+        drawWrappedCenteredText(canvas, data.tagline, cx, 434f, w - 160f, tagPaint, 34f)
+
+        // Highlighted Items pills
+        var y = 550f
+        if (data.ownerName.isNotBlank()) {
+            val ownPaint = boldPaint(40f, 0xFF0F172A.toInt()).apply { textAlign = Paint.Align.CENTER }
+            drawFittedCenteredText(canvas, data.ownerName, cx, y, w - 140f, ownPaint)
+            y += 46f
+        }
+        canvas.drawLine(96f, y, w - 96f, y, paintStroke(0xFFE2E8F0.toInt(), 3f))
+        y += 58f
+
+        // Real items list
+        val items = data.featuredItems.take(3)
+        if (items.isNotEmpty()) {
+            canvas.drawText("WE DEAL IN", 86f, y, boldPaint(23f, 0xFF2563EB.toInt()))
+            y += 44f
+            for (item in items) {
+                drawCheckCircle(canvas, 102f, y - 9f, 14f, 0xFF2563EB.toInt())
+                drawFittedText(canvas, item, 134f, y, w - 220f, boldPaint(30f, 0xFF1E293B.toInt()))
+                y += 52f
+            }
+            y += 18f
+            canvas.drawLine(96f, y, w - 96f, y, paintStroke(0xFFE2E8F0.toInt(), 3f))
+            y += 62f
+        }
+
+        drawCleanContactList(canvas, data, 86f, y, w - 172f, 0xFF2563EB.toInt(), 0xFF1E293B.toInt(), 68f, labelColW = 140f)
+    }
+
+    // 8. Warm Orange & White: Crisp white card with warm orange corner accent & clean bill/trade emblem
+    private fun drawWarmOrangeWhite(canvas: Canvas, data: VisitingCardData, logo: Bitmap?, w: Float, h: Float) {
+        fillBg(canvas, w, h, Color.WHITE)
+
+        // Warm orange top-right diagonal corner accent
+        val cornerPath = Path().apply {
+            moveTo(w - 310f, 0f)
+            lineTo(w, 0f)
+            lineTo(w, 290f)
+            close()
+        }
+        canvas.drawPath(cornerPath, paintFill(0xFFEA580C.toInt()))
+        val softCornerPath = Path().apply {
+            moveTo(w - 360f, 0f)
+            lineTo(w - 310f, 0f)
+            lineTo(w, 290f)
+            lineTo(w, 340f)
+            close()
+        }
+        canvas.drawPath(softCornerPath, paintFill(0xFFFED7AA.toInt()))
+        canvas.drawRect(0f, h - 20f, w, h, paintFill(0xFFEA580C.toInt()))
+        drawSubtleBorder(canvas, w, h)
+
+        val x = 76f
+        val startX = if (logo != null) {
+            drawFramedLogo(canvas, logo, RectF(x, 66f, x + 116f, 182f), 0xFFFED7AA.toInt())
+            x + 144f
+        } else {
+            drawMinimalDocBadge(canvas, RectF(x, 66f, x + 108f, 174f), 0xFFFFF7ED.toInt(), 0xFFEA580C.toInt())
+            x + 136f
+        }
+
+        drawFittedText(canvas, data.companyName.uppercase(Locale.US), startX, 120f, w - startX - 240f, boldPaint(46f, 0xFF1C1917.toInt()))
+        drawFittedText(canvas, data.tagline, startX, 170f, w - startX - 220f, regularPaint(27f, 0xFFEA580C.toInt()))
+
+        canvas.drawLine(x, 224f, w - 180f, 224f, paintStroke(0xFFFED7AA.toInt(), 3f))
+
+        var y = 296f
+        if (data.ownerName.isNotBlank()) {
+            drawFittedText(canvas, data.ownerName, x, y, w - x - 80f, boldPaint(38f, 0xFF292524.toInt()))
+            y += 66f
+        }
+        drawCleanContactList(canvas, data, x, y, w - x - 80f, 0xFFEA580C.toInt(), 0xFF292524.toInt(), 64f)
+    }
+
+    // 9. Icon Row Business Card: Clean white card with Shop, Wholesale, Transport, Services icon row at bottom
+    private fun drawIconRowBusiness(canvas: Canvas, data: VisitingCardData, logo: Bitmap?, w: Float, h: Float) {
+        fillBg(canvas, w, h, Color.WHITE)
+        drawSubtleBorder(canvas, w, h)
+
+        val x = 76f
+        val titleMaxW = if (logo != null) {
+            drawFramedLogo(canvas, logo, RectF(w - 216f, 58f, w - 76f, 198f), 0xFFE2E8F0.toInt())
+            w - x - 250f
+        } else {
+            w - x - 76f
+        }
+
+        drawFittedText(canvas, data.companyName.uppercase(Locale.US), x, 118f, titleMaxW, boldPaint(48f, 0xFF0F294A.toInt()))
+        drawFittedText(canvas, data.tagline, x, 168f, titleMaxW, regularPaint(26f, 0xFF0284C7.toInt()))
+        if (data.ownerName.isNotBlank()) {
+            drawFittedText(canvas, data.ownerName, x, 224f, titleMaxW, boldPaint(34f, 0xFF334155.toInt()))
+        }
+
+        canvas.drawLine(x, 260f, w - 76f, 260f, paintStroke(0xFFE2E8F0.toInt(), 3f))
+        drawCleanContactList(canvas, data, x, 326f, w - x - 76f, 0xFF0F294A.toInt(), 0xFF334155.toInt(), 60f)
+
+        // Bottom clean 4-category icon bar (Shop, Wholesale, Transport, Services)
+        val barTop = h - 160f
+        canvas.drawRect(0f, barTop, w, h, paintFill(0xFFF8FAFC.toInt()))
+        canvas.drawLine(0f, barTop, w, barTop, paintStroke(0xFFE2E8F0.toInt(), 3f))
+
+        val categories = BusinessCardCategory.entries
+        val slotW = w / categories.size.toFloat()
+        categories.forEachIndexed { idx, cat ->
+            val cx = slotW * idx + slotW / 2f
+            val active = data.activeCategories.contains(cat)
+            val tint = if (active) 0xFF0F294A.toInt() else 0xFF94A3B8.toInt()
+            val badgeBg = if (active) 0xFFE0F2FE.toInt() else 0xFFF1F5F9.toInt()
+            canvas.drawCircle(cx, barTop + 56f, 34f, paintFill(badgeBg))
+            drawCategoryIcon(canvas, cat, cx, barTop + 56f, tint)
+            val lbl = boldPaint(23f, tint).apply { textAlign = Paint.Align.CENTER }
+            canvas.drawText(cat.label, cx, barTop + 126f, lbl)
+        }
+    }
+
+    // 10. Soft Gray & Teal: Minimal light gray & teal palette with clean document badge
+    private fun drawSoftGrayTeal(canvas: Canvas, data: VisitingCardData, logo: Bitmap?, w: Float, h: Float) {
+        fillBg(canvas, w, h, 0xFFF3F4F6.toInt())
+        // Inner crisp white floating sheet
+        val cardRect = RectF(34f, 34f, w - 34f, h - 34f)
+        canvas.drawRoundRect(cardRect, 24f, 24f, paintFill(Color.WHITE))
+        canvas.drawRoundRect(cardRect, 24f, 24f, paintStroke(0xFFD1D5DB.toInt(), 2.5f))
+
+        // Teal left pill bar inside floating card
+        canvas.drawRoundRect(RectF(66f, 76f, 84f, h - 76f), 9f, 9f, paintFill(0xFF0D9488.toInt()))
+
+        val x = 122f
+        if (logo != null) {
+            drawFramedLogo(canvas, logo, RectF(w - 230f, 76f, w - 82f, 224f), 0xFF99F6E4.toInt())
+        } else {
+            drawMinimalDocBadge(canvas, RectF(w - 208f, 80f, w - 82f, 206f), 0xFFF0FDFA.toInt(), 0xFF0D9488.toInt())
+        }
+
+        val titleW = w - x - 260f
+        drawFittedText(canvas, data.companyName.uppercase(Locale.US), x, 134f, titleW, boldPaint(46f, 0xFF111827.toInt()))
+        drawFittedText(canvas, data.tagline, x, 184f, titleW, regularPaint(27f, 0xFF0D9488.toInt()))
+
+        canvas.drawLine(x, 232f, w - 82f, 232f, paintStroke(0xFFE5E7EB.toInt(), 3f))
+
+        var y = 304f
+        if (data.ownerName.isNotBlank()) {
+            drawFittedText(canvas, data.ownerName, x, y, w - x - 82f, boldPaint(38f, 0xFF1F2937.toInt()))
+            y += 66f
+        }
+        drawCleanContactList(canvas, data, x, y, w - x - 82f, 0xFF0D9488.toInt(), 0xFF374151.toInt(), 64f)
+    }
+
+    // --- CLEAN SHARED DRAWING HELPERS (NO GST TEXT, FULL WRAPPED ADDRESS) ---
+
+    private fun drawCleanContactList(
         canvas: Canvas,
         data: VisitingCardData,
         startX: Float,
@@ -466,59 +487,116 @@ object VisitingCardRenderer {
         maxW: Float,
         labelColor: Int,
         valueColor: Int,
-        includeGstin: Boolean = false,
-        lineSpacing: Float = 62f,
+        lineSpacing: Float,
+        labelColW: Float = 148f,
     ) {
         val labelPaint = boldPaint(26f, labelColor)
-        val valuePaint = regularPaint(28f, valueColor)
+        val valuePaint = regularPaint(27f, valueColor)
         var y = startY
         val rows = buildList {
             if (data.mobile.isNotBlank()) add("Phone:" to data.mobile)
             if (data.email.isNotBlank()) add("Email:" to data.email)
-            if (includeGstin && data.gstin.isNotBlank()) add("GSTIN:" to data.gstin)
-            val fullAddress = listOfNotNull(
-                data.address.takeIf { it.isNotBlank() },
-                data.cityState.takeIf { it.isNotBlank() },
-            ).joinToString(", ")
-            if (fullAddress.isNotBlank()) add("Address:" to fullAddress)
+            if (data.fullAddress.isNotBlank()) add("Address:" to data.fullAddress)
         }
-
-        val labelColW = 148f
         for ((label, value) in rows) {
             canvas.drawText(label, startX, y, labelPaint)
-            val lines = wrapText(value, valuePaint, maxW - labelColW).take(2)
+            val maxLines = if (label == "Address:") 3 else 1
+            val lines = wrapText(value, valuePaint, maxW - labelColW).take(maxLines)
             lines.forEachIndexed { idx, line ->
                 canvas.drawText(line, startX + labelColW, y + (idx * 36f), valuePaint)
             }
-            y += if (lines.size > 1) lineSpacing + 30f else lineSpacing
+            y += lineSpacing + ((lines.size - 1).coerceAtLeast(0) * 34f)
+        }
+    }
+
+    private fun drawMinimalDocBadge(canvas: Canvas, rect: RectF, bgColor: Int, strokeColor: Int) {
+        canvas.drawRoundRect(rect, 22f, 22f, paintFill(bgColor))
+        val p = paintStroke(strokeColor, 5f).apply { strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+        val padX = rect.width() * 0.28f
+        val padY = rect.height() * 0.22f
+        val doc = RectF(rect.left + padX, rect.top + padY, rect.right - padX, rect.bottom - padY)
+        canvas.drawRoundRect(doc, 8f, 8f, p)
+        val lx1 = doc.left + doc.width() * 0.22f
+        val lx2 = doc.right - doc.width() * 0.22f
+        canvas.drawLine(lx1, doc.top + doc.height() * 0.34f, lx2, doc.top + doc.height() * 0.34f, p)
+        canvas.drawLine(lx1, doc.top + doc.height() * 0.56f, lx2, doc.top + doc.height() * 0.56f, p)
+        canvas.drawLine(lx1, doc.top + doc.height() * 0.76f, doc.centerX() + 4f, doc.top + doc.height() * 0.76f, p)
+    }
+
+    private fun drawCheckCircle(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
+        canvas.drawCircle(cx, cy, r, paintFill(color))
+        val p = paintStroke(Color.WHITE, 4f).apply { strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+        val path = Path().apply {
+            moveTo(cx - r * 0.42f, cy + r * 0.02f)
+            lineTo(cx - r * 0.10f, cy + r * 0.35f)
+            lineTo(cx + r * 0.45f, cy - r * 0.30f)
+        }
+        canvas.drawPath(path, p)
+    }
+
+    private fun drawCategoryIcon(canvas: Canvas, cat: BusinessCardCategory, cx: Float, cy: Float, color: Int) {
+        val p = paintStroke(color, 3.8f).apply { strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+        when (cat) {
+            BusinessCardCategory.SHOP -> {
+                canvas.drawRect(cx - 14f, cy - 2f, cx + 14f, cy + 14f, p)
+                canvas.drawLine(cx - 18f, cy - 2f, cx + 18f, cy - 2f, p)
+                canvas.drawLine(cx - 18f, cy - 2f, cx - 12f, cy - 13f, p)
+                canvas.drawLine(cx + 18f, cy - 2f, cx + 12f, cy - 13f, p)
+                canvas.drawLine(cx - 12f, cy - 13f, cx + 12f, cy - 13f, p)
+            }
+            BusinessCardCategory.WHOLESALE -> {
+                canvas.drawRect(cx - 15f, cy - 12f, cx + 15f, cy + 13f, p)
+                canvas.drawLine(cx - 15f, cy - 3f, cx + 15f, cy - 3f, p)
+                canvas.drawLine(cx, cy - 12f, cx, cy - 3f, p)
+            }
+            BusinessCardCategory.TRANSPORT -> {
+                canvas.drawRect(cx - 18f, cy - 11f, cx + 4f, cy + 8f, p)
+                canvas.drawRect(cx + 4f, cy - 4f, cx + 18f, cy + 8f, p)
+                canvas.drawCircle(cx - 10f, cy + 12f, 4.5f, p)
+                canvas.drawCircle(cx + 11f, cy + 12f, 4.5f, p)
+            }
+            BusinessCardCategory.SERVICES -> {
+                canvas.drawCircle(cx, cy, 13f, p)
+                canvas.drawLine(cx - 5f, cy, cx - 1f, cy + 5f, p)
+                canvas.drawLine(cx - 1f, cy + 5f, cx + 7f, cy - 5f, p)
+            }
         }
     }
 
     private fun drawFramedLogo(canvas: Canvas, logo: Bitmap, rect: RectF, borderColor: Int) {
-        canvas.drawRoundRect(rect, 18f, 18f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
-        val inset = 10f
+        canvas.drawRoundRect(rect, 18f, 18f, paintFill(Color.WHITE))
+        val inset = 8f
         val dst = RectF(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset)
-        val src = Rect(0, 0, logo.width, logo.height)
-        canvas.drawBitmap(logo, src, dst, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-        canvas.drawRoundRect(
-            rect,
-            18f,
-            18f,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = borderColor
-                style = Paint.Style.STROKE
-                strokeWidth = 4f
-            },
-        )
+        canvas.drawBitmap(logo, Rect(0, 0, logo.width, logo.height), dst, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        canvas.drawRoundRect(rect, 18f, 18f, paintStroke(borderColor, 3.5f))
     }
 
-    private fun boldPaint(size: Float, color: Int): Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private fun fillBg(canvas: Canvas, w: Float, h: Float, color: Int) {
+        canvas.drawRect(0f, 0f, w, h, paintFill(color))
+    }
+
+    private fun drawSubtleBorder(canvas: Canvas, w: Float, h: Float) {
+        canvas.drawRect(1f, 1f, w - 1f, h - 1f, paintStroke(0xFFE2E8F0.toInt(), 3f))
+    }
+
+    private fun paintFill(color: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = color
+        this.style = Paint.Style.FILL
+    }
+
+    private fun paintStroke(color: Int, strokeW: Float) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = color
+        this.style = Paint.Style.STROKE
+        this.strokeWidth = strokeW
+    }
+
+    private fun boldPaint(size: Float, color: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.textSize = size
         this.color = color
         this.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
 
-    private fun regularPaint(size: Float, color: Int): Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private fun regularPaint(size: Float, color: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.textSize = size
         this.color = color
         this.typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
@@ -526,34 +604,33 @@ object VisitingCardRenderer {
 
     private fun drawFittedText(canvas: Canvas, text: String, x: Float, y: Float, maxW: Float, paint: Paint) {
         if (text.isBlank()) return
-        val working = Paint(paint)
-        while (working.measureText(text) > maxW && working.textSize > 20f) {
-            working.textSize -= 2f
-        }
-        val finalStr = if (working.measureText(text) > maxW) {
+        val p = Paint(paint)
+        while (p.measureText(text) > maxW && p.textSize > 20f) p.textSize -= 2f
+        val out = if (p.measureText(text) > maxW) {
             var cut = text
-            while (cut.length > 4 && working.measureText("$cut...") > maxW) {
-                cut = cut.dropLast(1)
-            }
+            while (cut.length > 4 && p.measureText("$cut...") > maxW) cut = cut.dropLast(1)
             "$cut..."
         } else {
             text
         }
-        canvas.drawText(finalStr, x, y, working)
+        canvas.drawText(out, x, y, p)
+    }
+
+    private fun drawFittedCenteredText(canvas: Canvas, text: String, cx: Float, y: Float, maxW: Float, paint: Paint) {
+        drawFittedText(canvas, text, cx, y, maxW, paint)
     }
 
     private fun drawWrappedCenteredText(
         canvas: Canvas,
         text: String,
-        centerX: Float,
+        cx: Float,
         startY: Float,
         maxW: Float,
         paint: Paint,
-        lineHeight: Float,
+        lineH: Float,
     ) {
-        val lines = wrapText(text, paint, maxW).take(3)
-        lines.forEachIndexed { idx, line ->
-            canvas.drawText(line, centerX, startY + idx * lineHeight, paint)
+        wrapText(text, paint, maxW).take(3).forEachIndexed { idx, line ->
+            canvas.drawText(line, cx, startY + idx * lineH, paint)
         }
     }
 
@@ -561,17 +638,17 @@ object VisitingCardRenderer {
         val words = text.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
         if (words.isEmpty()) return emptyList()
         val lines = mutableListOf<String>()
-        var current = words.first()
+        var cur = words.first()
         for (word in words.drop(1)) {
-            val candidate = "$current $word"
-            if (paint.measureText(candidate) <= maxW) {
-                current = candidate
+            val cand = "$cur $word"
+            if (paint.measureText(cand) <= maxW) {
+                cur = cand
             } else {
-                lines.add(current)
-                current = word
+                lines.add(cur)
+                cur = word
             }
         }
-        lines.add(current)
+        lines.add(cur)
         return lines
     }
 
@@ -581,7 +658,7 @@ object VisitingCardRenderer {
         design: VisitingCardDesign,
     ): Result<Unit> = runCatching {
         val pngUri = withContext(Dispatchers.IO) {
-            val bmp = renderBitmap(data, design)
+            val bmp = renderBitmap(data, design, scale = 1f)
             val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
             val safeName = data.companyName
                 .replace(Regex("[^A-Za-z0-9]+"), "_")
@@ -617,7 +694,7 @@ object VisitingCardRenderer {
         design: VisitingCardDesign,
     ): Result<Unit> = runCatching {
         withContext(Dispatchers.IO) {
-            val bmp = renderBitmap(data, design)
+            val bmp = renderBitmap(data, design, scale = 1f)
             val outStream = context.contentResolver.openOutputStream(uri)
                 ?: error("Could not open selected destination to save visiting card.")
             outStream.buffered().use { out ->
