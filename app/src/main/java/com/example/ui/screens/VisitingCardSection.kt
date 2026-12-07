@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -33,7 +32,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -92,7 +90,7 @@ fun VisitingCardSection(
         )
     }
 
-    var selectedDesign by remember { mutableStateOf(VisitingCardDesign.CLEAN_WHITE_BLUE) }
+    var selectedDesign by remember { mutableStateOf(VisitingCardDesign.LUXURY_GOLD_CHARCOAL) }
     var companyName by remember(initialData) { mutableStateOf(initialData.companyName) }
     var ownerName by remember(initialData) { mutableStateOf(initialData.ownerName) }
     var itemsText by remember(initialData) { mutableStateOf(initialData.featuredItems.joinToString(", ")) }
@@ -121,7 +119,6 @@ fun VisitingCardSection(
         address,
         cityState,
         initialData.logoBase64,
-        initialData.activeCategories,
     ) {
         VisitingCardData(
             companyName = companyName.trim().ifBlank { "YOUR BUSINESS NAME" },
@@ -136,7 +133,6 @@ fun VisitingCardSection(
             address = address.trim(),
             cityState = cityState.trim(),
             logoBase64 = initialData.logoBase64,
-            activeCategories = initialData.activeCategories,
         )
     }
 
@@ -174,30 +170,23 @@ fun VisitingCardSection(
             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // 1. Live Visiting Card Preview (Landscape 1.75:1 or Portrait 0.67:1 for Vertical Card)
-        Box(
-            modifier = Modifier.fillMaxWidth(),
-            contentAlignment = Alignment.Center,
+        // 1. Live Studio Visiting Card Preview
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("visiting_card_live_preview"),
         ) {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = if (selectedDesign.isPortrait) {
-                    Modifier.widthIn(max = 268.dp).fillMaxWidth().testTag("visiting_card_live_preview")
-                } else {
-                    Modifier.fillMaxWidth().testTag("visiting_card_live_preview")
-                },
-            ) {
-                Image(
-                    bitmap = previewBitmap,
-                    contentDescription = "Live Visiting Card Preview — ${selectedDesign.title}",
-                    contentScale = ContentScale.FillWidth,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(if (selectedDesign.isPortrait) 860f / 1280f else 1400f / 800f),
-                )
-            }
+            Image(
+                bitmap = previewBitmap,
+                contentDescription = "Live Visiting Card Preview — ${selectedDesign.title}",
+                contentScale = ContentScale.FillWidth,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1.75f),
+            )
         }
 
         // 2. Share & Save Action Row
@@ -260,10 +249,10 @@ fun VisitingCardSection(
             }
         }
 
-        // 3. Choose 10 Simple Designs
+        // 3. Choose Unique Studio Designs (Only the 6 Bespoke Unique Cards)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "Choose Design (10 Simple Designs)",
+                text = "Choose Unique Design (6 Studio Cards)",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -418,7 +407,7 @@ private fun VisitingCardDesignThumb(
             color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
         ),
         modifier = Modifier
-            .width(136.dp)
+            .width(142.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .testTag("visiting_card_design_${design.id.lowercase()}"),
@@ -430,129 +419,106 @@ private fun VisitingCardDesignThumb(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(62.dp)
+                    .height(64.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(bg)
                     .border(0.8.dp, Color(0xFFCBD5E1), RoundedCornerShape(8.dp)),
             ) {
                 when (design) {
-                    VisitingCardDesign.CLEAN_WHITE_BLUE -> {
-                        Row(Modifier.fillMaxSize()) {
-                            Box(Modifier.width(10.dp).fillMaxHeight().background(primary))
-                            Box(Modifier.width(3.dp).fillMaxHeight().background(accent.copy(alpha = 0.5f)))
-                        }
-                    }
-                    VisitingCardDesign.MINIMAL_RECEIPT -> {
-                        Column(
-                            Modifier.fillMaxSize().padding(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Box(Modifier.fillMaxWidth().height(3.dp).background(primary))
-                            Box(Modifier.fillMaxWidth(0.75f).height(2.dp).background(accent.copy(alpha = 0.5f)))
-                            Box(Modifier.fillMaxWidth(0.60f).height(2.dp).background(accent.copy(alpha = 0.4f)))
-                            Box(Modifier.fillMaxWidth(0.80f).height(2.dp).background(accent.copy(alpha = 0.4f)))
-                        }
-                    }
-                    VisitingCardDesign.SOFT_GREEN_WHITE -> {
-                        Box(Modifier.fillMaxWidth().height(8.dp).background(primary))
+                    VisitingCardDesign.LUXURY_GOLD_CHARCOAL -> {
                         Row(
-                            Modifier.align(Alignment.CenterStart).padding(start = 10.dp, top = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            repeat(3) {
-                                Box(Modifier.size(10.dp).clip(CircleShape).background(accent))
-                            }
-                        }
-                    }
-                    VisitingCardDesign.MODERN_DARK -> {
-                        Box(Modifier.fillMaxWidth().height(5.dp).background(accent))
-                        Box(
                             Modifier
-                                .align(Alignment.CenterStart)
-                                .padding(start = 10.dp)
-                                .width(34.dp)
-                                .height(4.dp)
-                                .background(accent),
-                        )
-                    }
-                    VisitingCardDesign.TWO_TONE_SPLIT -> {
-                        Row(Modifier.fillMaxSize()) {
-                            Box(Modifier.width(50.dp).fillMaxHeight().background(primary))
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                                .height(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Box(Modifier.weight(0.36f).fillMaxHeight().background(accent))
+                            Box(Modifier.weight(0.64f).fillMaxHeight().background(primary))
                         }
                     }
-                    VisitingCardDesign.QR_CODE_CARD -> {
-                        Box(Modifier.fillMaxWidth().height(5.dp).background(primary))
-                        Icon(
-                            imageVector = Icons.Filled.QrCode2,
-                            contentDescription = null,
-                            tint = primary,
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .padding(end = 10.dp, top = 4.dp)
-                                .size(30.dp),
-                        )
-                    }
-                    VisitingCardDesign.VERTICAL_MOBILE -> {
+                    VisitingCardDesign.HEXA_ORANGE_BLACK -> {
+                        Column(Modifier.fillMaxSize()) {
+                            Box(Modifier.fillMaxWidth().weight(0.5f).background(primary))
+                            Box(Modifier.fillMaxWidth().weight(0.5f).background(accent))
+                        }
                         Box(
                             Modifier
                                 .align(Alignment.Center)
-                                .width(36.dp)
-                                .height(52.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color.White)
-                                .border(1.dp, Color(0xFFCBD5E1), RoundedCornerShape(6.dp)),
-                        ) {
-                            Box(Modifier.fillMaxWidth().height(20.dp).background(primary))
-                        }
-                    }
-                    VisitingCardDesign.WARM_ORANGE_WHITE -> {
-                        Box(
-                            Modifier
-                                .align(Alignment.TopEnd)
-                                .size(26.dp)
-                                .background(primary, RoundedCornerShape(bottomStart = 20.dp)),
+                                .size(15.dp)
+                                .background(Color.White, RoundedCornerShape(3.dp))
+                                .border(1.5.dp, accent, RoundedCornerShape(3.dp)),
                         )
+                    }
+                    VisitingCardDesign.GEOMETRIC_CYAN_PEAK -> {
                         Box(
                             Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .height(5.dp)
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth(0.54f)
+                                .height(10.dp)
                                 .background(primary),
                         )
-                    }
-                    VisitingCardDesign.ICON_ROW_BUSINESS -> {
-                        Row(
+                        Box(
                             Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .height(18.dp)
-                                .background(Color(0xFFF1F5F9))
-                                .padding(horizontal = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            repeat(4) {
-                                Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
-                            }
-                        }
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 6.dp)
+                                .size(24.dp)
+                                .background(accent, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)),
+                        )
+                        Box(
+                            Modifier
+                                .align(Alignment.TopStart)
+                                .padding(start = 8.dp, top = 14.dp)
+                                .size(8.dp)
+                                .background(accent, RoundedCornerShape(2.dp)),
+                        )
                     }
-                    VisitingCardDesign.SOFT_GRAY_TEAL -> {
+                    VisitingCardDesign.ROYAL_WAVE_INDIGO -> {
+                        Box(
+                            Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .width(52.dp)
+                                .background(Color(0xFFF59E0B), RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp)),
+                        )
+                        Box(
+                            Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .width(46.dp)
+                                .background(primary, RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp)),
+                        )
+                    }
+                    VisitingCardDesign.MIDNIGHT_GOLD_LUXURY -> {
                         Box(
                             Modifier
                                 .fillMaxSize()
-                                .padding(6.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color.White),
-                        ) {
-                            Box(
-                                Modifier
-                                    .padding(4.dp)
-                                    .width(5.dp)
-                                    .fillMaxHeight()
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(primary),
-                            )
-                        }
+                                .padding(5.dp)
+                                .border(1.3.dp, accent, RoundedCornerShape(4.dp)),
+                        )
+                        Box(
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .size(22.dp)
+                                .background(accent.copy(alpha = 0.35f), RoundedCornerShape(bottomStart = 22.dp)),
+                        )
+                    }
+                    VisitingCardDesign.CRIMSON_DIAGONAL_PRO -> {
+                        Box(
+                            Modifier
+                                .align(Alignment.CenterStart)
+                                .fillMaxHeight()
+                                .width(52.dp)
+                                .background(accent, RoundedCornerShape(bottomEnd = 26.dp)),
+                        )
+                        Box(
+                            Modifier
+                                .align(Alignment.CenterStart)
+                                .fillMaxHeight()
+                                .width(45.dp)
+                                .background(primary, RoundedCornerShape(bottomEnd = 26.dp)),
+                        )
                     }
                 }
                 if (selected) {

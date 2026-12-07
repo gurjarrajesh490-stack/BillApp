@@ -4,7 +4,6 @@ import com.example.model.BusinessProfile
 import com.example.model.InventoryItem
 import com.example.model.Invoice
 import com.example.model.InvoiceLineItem
-import com.example.util.SimpleQrGenerator
 import com.example.util.VisitingCardData
 import com.example.util.VisitingCardDesign
 import org.junit.Assert.assertEquals
@@ -15,10 +14,11 @@ import org.junit.Test
 class VisitingCardModelsTest {
 
     @Test
-    fun visitingCardHasTenDesignsAndVerticalMobileIsPortrait() {
-        assertEquals(10, VisitingCardDesign.entries.size)
-        assertTrue(VisitingCardDesign.VERTICAL_MOBILE.isPortrait)
-        assertFalse(VisitingCardDesign.CLEAN_WHITE_BLUE.isPortrait)
+    fun visitingCardHasSixUniqueStudioDesignsOnly() {
+        assertEquals(6, VisitingCardDesign.entries.size)
+        assertEquals(VisitingCardDesign.LUXURY_GOLD_CHARCOAL, VisitingCardDesign.entries[0])
+        assertEquals(VisitingCardDesign.HEXA_ORANGE_BLACK, VisitingCardDesign.entries[1])
+        assertEquals(VisitingCardDesign.GEOMETRIC_CYAN_PEAK, VisitingCardDesign.entries[2])
     }
 
     @Test
@@ -62,23 +62,6 @@ class VisitingCardModelsTest {
         assertTrue(data.featuredItems.contains("10mm Grit"))
         assertTrue(data.tagline.contains("20mm Grit"))
         assertFalse("Tagline must not contain GST text", data.tagline.contains("GST", ignoreCase = true))
-        assertEquals("tel:+919772123800", data.qrTargetUri)
         assertTrue(data.fullAddress.contains("Kotputli"))
-    }
-
-    @Test
-    fun qrGeneratorProducesValid25x25MatrixWithFinderPatterns() {
-        val matrix = SimpleQrGenerator.encode("tel:+919772123800")
-        assertEquals(25, matrix.size)
-        assertEquals(25, matrix[0].size)
-        // Top-left 7x7 finder corners and center dot
-        assertTrue(matrix[0][0])
-        assertTrue(matrix[0][6])
-        assertTrue(matrix[6][0])
-        assertTrue(matrix[3][3])
-        // Top-right finder center
-        assertTrue(matrix[3][21])
-        // Bottom-left finder center
-        assertTrue(matrix[21][3])
     }
 }

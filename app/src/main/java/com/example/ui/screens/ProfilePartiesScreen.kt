@@ -487,7 +487,7 @@ fun ProfilePartiesScreen(
                         iconTint = MaterialTheme.colorScheme.secondary,
                         iconBg = MaterialTheme.colorScheme.secondaryContainer,
                         title = "Visiting Card (विज़िटिंग कार्ड)",
-                        subtitle = "10 simple designs • Auto-detects your items • Share & Save PNG",
+                        subtitle = "6 unique studio designs • Auto-detects your items • Share & Save PNG",
                         onClick = { activeSection = SettingsSection.VISITING_CARD },
                         testTag = "settings_tab_visiting_card",
                     )
