@@ -68,6 +68,7 @@ interface BillingDataStore {
     ): Result<Unit>
 
     suspend fun saveParty(userId: String, party: Party): Result<Unit>
+    suspend fun savePartiesBatch(userId: String, parties: List<Party>): Result<Int>
     suspend fun deleteParty(userId: String, partyId: String): Result<Unit>
 
     suspend fun saveShippingAddress(userId: String, shipping: SavedShippingAddress): Result<Unit>

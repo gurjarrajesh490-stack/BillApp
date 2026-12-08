@@ -156,6 +156,9 @@ class SyncedBillingDataStore(
     override suspend fun saveParty(userId: String, party: Party): Result<Unit> =
         cloud.saveParty(userId, party)
 
+    override suspend fun savePartiesBatch(userId: String, parties: List<Party>): Result<Int> =
+        cloud.savePartiesBatch(userId, parties)
+
     override suspend fun deleteParty(userId: String, partyId: String): Result<Unit> {
         val result = cloud.deleteParty(userId, partyId)
         if (result.isSuccess) {

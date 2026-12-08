@@ -1149,6 +1149,73 @@ class KhataBillRepository(
         }
     }
 
+    override suspend fun savePartiesBatch(userId: String, parties: List<Party>): Result<Int> {
+        val path = "users/$userId/parties"
+        return try {
+            val uid = requireUserId(userId)
+            val validParties = parties.filter { it.name.trim().isNotEmpty() }
+            if (validParties.isEmpty()) return Result.success(0)
+
+            var written = 0
+            validParties.chunked(200).forEach { chunk ->
+                val batch = db.batch()
+                for (party in chunk) {
+                    val name = party.name.trim().take(150)
+                    val partyType = PartyType.fromRaw(party.partyType).name
+                    if (party.id.isBlank()) {
+                        val docRef = partiesCol(uid).document()
+                        batch.set(
+                            docRef,
+                            mapOf(
+                                "userId" to uid,
+                                "name" to name,
+                                "partyType" to partyType,
+                                "address" to party.address.trim().take(400),
+                                "cityPin" to party.cityPin.trim().take(150),
+                                "state" to party.state.trim().take(100),
+                                "gstin" to party.gstin.trim().uppercase(Locale.US).take(20),
+                                "mobile" to party.mobile.trim().take(30),
+                                "email" to party.email.trim().take(150),
+                                "consigneeName" to party.consigneeName.trim().take(150),
+                                "consigneeAddress" to party.consigneeAddress.trim().take(300),
+                                "consigneeState" to party.consigneeState.trim().take(100),
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                    } else {
+                        val docRef = partiesCol(uid).document(party.id)
+                        batch.update(
+                            docRef,
+                            mapOf(
+                                "name" to name,
+                                "partyType" to partyType,
+                                "address" to party.address.trim().take(400),
+                                "cityPin" to party.cityPin.trim().take(150),
+                                "state" to party.state.trim().take(100),
+                                "gstin" to party.gstin.trim().uppercase(Locale.US).take(20),
+                                "mobile" to party.mobile.trim().take(30),
+                                "email" to party.email.trim().take(150),
+                                "consigneeName" to party.consigneeName.trim().take(150),
+                                "consigneeAddress" to party.consigneeAddress.trim().take(300),
+                                "consigneeState" to party.consigneeState.trim().take(100),
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                    }
+                    written++
+                }
+                batch.commit().await()
+            }
+            Result.success(written)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     override suspend fun deleteParty(userId: String, partyId: String): Result<Unit> {
         val path = "users/$userId/parties/$partyId"
         return try {

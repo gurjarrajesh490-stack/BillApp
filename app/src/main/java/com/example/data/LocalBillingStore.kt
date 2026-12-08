@@ -458,6 +458,45 @@ class LocalBillingStore(context: Context) : BillingDataStore {
             }
         }
 
+    override suspend fun savePartiesBatch(userId: String, parties: List<Party>): Result<Int> =
+        mutex.withLock {
+            runCatching {
+                val valid = parties.filter { it.name.trim().isNotEmpty() }
+                if (valid.isEmpty()) return@runCatching 0
+                val now = Timestamp.now()
+                val list = _parties.value.toMutableList()
+                var count = 0
+                for (party in valid) {
+                    val name = party.name.trim().take(150)
+                    val id = party.id.ifBlank { newId() }
+                    val existingIdx = list.indexOfFirst { it.id == id }
+                    val saved = party.copy(
+                        id = id,
+                        userId = userId,
+                        name = name,
+                        partyType = PartyType.fromRaw(party.partyType).name,
+                        address = party.address.trim().take(400),
+                        cityPin = party.cityPin.trim().take(150),
+                        state = party.state.trim().take(100),
+                        gstin = party.gstin.trim().uppercase(Locale.US).take(20),
+                        mobile = party.mobile.trim().take(30),
+                        email = party.email.trim().take(150),
+                        consigneeName = party.consigneeName.trim().take(150),
+                        consigneeAddress = party.consigneeAddress.trim().take(300),
+                        consigneeState = party.consigneeState.trim().take(100),
+                        createdAt = if (existingIdx >= 0) list[existingIdx].createdAt ?: now else now,
+                        updatedAt = now,
+                    )
+                    if (existingIdx >= 0) list[existingIdx] = saved else list.add(saved)
+                    count++
+                }
+                _parties.value = list.sortedBy { it.name.lowercase(Locale.US) }
+                markOfflineDirtyIfNeeded(userId)
+                persistToDisk()
+                count
+            }
+        }
+
     override suspend fun deleteParty(userId: String, partyId: String): Result<Unit> =
         mutex.withLock {
             runCatching {

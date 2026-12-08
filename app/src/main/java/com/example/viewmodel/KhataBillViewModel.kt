@@ -45,6 +45,7 @@ import com.example.model.WorkspaceLink
 import com.example.util.BackupRestoreManager
 import com.example.util.BulkBillParser
 import com.example.util.IndianGstCalculator
+import com.example.util.PartyAutoSyncHelper
 import com.example.util.SubscriptionCalculator
 import org.json.JSONArray
 import java.util.Locale
@@ -262,6 +263,8 @@ class KhataBillViewModel(
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
     private val autoPurgedMovementIds = mutableSetOf<String>()
+    private val autoSyncedPartyKeys = mutableSetOf<String>()
+    private val dismissedAutoPartyKeys: MutableSet<String> = readDismissedAutoPartyKeys()
 
     init {
         migrateLegacyPrefsQuickLists()
@@ -295,6 +298,7 @@ class KhataBillViewModel(
         }
         playBillingService.initializeBilling()
         startAutoPurgeReversalMovements()
+        startAutoSyncPartiesFromInvoices()
     }
 
     override fun onCleared() {
@@ -328,6 +332,64 @@ class KhataBillViewModel(
                         }
                 }
             }
+        }
+    }
+
+    private fun startAutoSyncPartiesFromInvoices() {
+        viewModelScope.launch {
+            combine(invoicesState, partiesState) { invState, partyState ->
+                if (invState is UiState.Success && partyState is UiState.Success) {
+                    val excluded = HashSet<String>(dismissedAutoPartyKeys.size + autoSyncedPartyKeys.size).apply {
+                        addAll(dismissedAutoPartyKeys)
+                        addAll(autoSyncedPartyKeys)
+                    }
+                    PartyAutoSyncHelper.computeMissingParties(
+                        invoices = invState.data,
+                        existingParties = partyState.data,
+                        excludedKeys = excluded,
+                    )
+                } else {
+                    emptyList()
+                }
+            }.collect { missingParties ->
+                if (missingParties.isNotEmpty()) {
+                    missingParties.forEach { p ->
+                        autoSyncedPartyKeys.addAll(PartyAutoSyncHelper.keysForParty(p.name, p.gstin))
+                    }
+                    repository.savePartiesBatch(currentUserId, missingParties)
+                        .onFailure { err ->
+                            Log.w(TAG, "Auto-sync of billed parties to Customers/Parties failed", err)
+                        }
+                }
+            }
+        }
+    }
+
+    private fun readDismissedAutoPartyKeys(): MutableSet<String> {
+        val stored = prefs?.getStringSet("${KEY_DISMISSED_AUTO_PARTIES_PREFIX}$currentUserId", null)
+        return stored?.toMutableSet() ?: mutableSetOf()
+    }
+
+    private fun persistDismissedAutoPartyKeys() {
+        prefs?.edit()
+            ?.putStringSet(
+                "${KEY_DISMISSED_AUTO_PARTIES_PREFIX}$currentUserId",
+                HashSet(dismissedAutoPartyKeys),
+            )
+            ?.apply()
+    }
+
+    private fun dismissAutoPartyKeys(keys: Set<String>) {
+        if (keys.isEmpty()) return
+        if (dismissedAutoPartyKeys.addAll(keys)) {
+            persistDismissedAutoPartyKeys()
+        }
+    }
+
+    private fun unDismissAutoPartyKeys(keys: Set<String>) {
+        if (keys.isEmpty()) return
+        if (dismissedAutoPartyKeys.removeAll(keys)) {
+            persistDismissedAutoPartyKeys()
         }
     }
 
@@ -561,6 +623,7 @@ class KhataBillViewModel(
     fun saveParty(party: Party, onDone: () -> Unit = {}) {
         viewModelScope.launch {
             _busy.value = true
+            unDismissAutoPartyKeys(PartyAutoSyncHelper.keysForParty(party.name, party.gstin))
             val result = repository.saveParty(currentUserId, party)
             _busy.value = false
             result.onSuccess {
@@ -574,10 +637,18 @@ class KhataBillViewModel(
 
     fun deleteParty(partyId: String) {
         viewModelScope.launch {
+            val targetParty = (partiesState.value as? UiState.Success)?.data
+                ?.firstOrNull { it.id == partyId }
+            val targetKeys = targetParty?.let {
+                PartyAutoSyncHelper.keysForParty(it.name, it.gstin)
+            }.orEmpty()
+            // Dismiss before deleting so Firestore's optimistic snapshot never re-adds from old bills
+            dismissAutoPartyKeys(targetKeys)
             val result = repository.deleteParty(currentUserId, partyId)
             result.onSuccess {
                 _snackbarMessage.value = "Party deleted"
             }.onFailure { err ->
+                unDismissAutoPartyKeys(targetKeys)
                 _snackbarMessage.value = err.localizedMessage ?: "Failed to delete party"
             }
         }
@@ -800,6 +871,17 @@ class KhataBillViewModel(
                 if (saved.vehicleNumber.isNotBlank()) {
                     saveVehicle(SavedVehicle(vehicleNumber = saved.vehicleNumber), showToast = false)
                 }
+                val buyerKeys = PartyAutoSyncHelper.keysForParty(saved.buyerName, saved.buyerGstin)
+                unDismissAutoPartyKeys(buyerKeys)
+                val existingParties = (partiesState.value as? UiState.Success)?.data ?: emptyList()
+                val partyUpsert = PartyAutoSyncHelper.buildPartyUpsertForInvoice(saved, existingParties)
+                if (partyUpsert != null) {
+                    autoSyncedPartyKeys.addAll(buyerKeys)
+                    repository.saveParty(currentUserId, partyUpsert)
+                        .onFailure { err ->
+                            Log.w(TAG, "Auto-save party from invoice failed", err)
+                        }
+                }
                 _snackbarMessage.value = if (autoUpdateStock) {
                     "Bill #${saved.invoiceNumber} saved & stock updated"
                 } else {
@@ -952,6 +1034,25 @@ class KhataBillViewModel(
             )
             _busy.value = false
             restoreResult.onSuccess { summary ->
+                val restoredKeys = bundle.invoices.flatMap { inv ->
+                    PartyAutoSyncHelper.keysForParty(inv.buyerName, inv.buyerGstin)
+                }.toSet()
+                unDismissAutoPartyKeys(restoredKeys)
+                autoSyncedPartyKeys.removeAll(restoredKeys)
+                val knownParties = existingParties + bundle.parties
+                val missingFromBackupBills = PartyAutoSyncHelper.computeMissingParties(
+                    invoices = bundle.invoices,
+                    existingParties = knownParties,
+                )
+                if (missingFromBackupBills.isNotEmpty()) {
+                    missingFromBackupBills.forEach { p ->
+                        autoSyncedPartyKeys.addAll(PartyAutoSyncHelper.keysForParty(p.name, p.gstin))
+                    }
+                    repository.savePartiesBatch(currentUserId, missingFromBackupBills)
+                        .onFailure { err ->
+                            Log.w(TAG, "Auto-save parties from backup invoices failed", err)
+                        }
+                }
                 _snackbarMessage.value =
                     "Backup Restored Successfully! ${summary.restoredInvoices} bills, ${summary.restoredParties} parties, ${summary.restoredInventory} items (Next #${summary.nextInvoiceNumber})"
             }.onFailure { err ->
@@ -1209,6 +1310,24 @@ class KhataBillViewModel(
                 autoCreateMissingItems = state.autoCreateMissingItems,
             )
             result.onSuccess { count ->
+                val importedKeys = selectedInvoices.flatMap { inv ->
+                    PartyAutoSyncHelper.keysForParty(inv.buyerName, inv.buyerGstin)
+                }.toSet()
+                unDismissAutoPartyKeys(importedKeys)
+                val existingParties = (partiesState.value as? UiState.Success)?.data ?: emptyList()
+                val partiesToUpsert = PartyAutoSyncHelper.computePartiesToUpsertForBatch(
+                    invoices = selectedInvoices,
+                    existingParties = existingParties,
+                )
+                if (partiesToUpsert.isNotEmpty()) {
+                    partiesToUpsert.forEach { p ->
+                        autoSyncedPartyKeys.addAll(PartyAutoSyncHelper.keysForParty(p.name, p.gstin))
+                    }
+                    repository.savePartiesBatch(currentUserId, partiesToUpsert)
+                        .onFailure { err ->
+                            Log.w(TAG, "Auto-save parties from bulk import failed", err)
+                        }
+                }
                 _bulkState.update {
                     it.copy(
                         processing = false,
@@ -1578,5 +1697,6 @@ class KhataBillViewModel(
         const val KEY_AI_SMART_SCAN_ENABLED = "ai_smart_scan_enabled"
         const val KEY_SAVED_SHIPPING_ADDRESSES = "saved_shipping_addresses_json"
         const val KEY_SAVED_VEHICLES = "saved_vehicles_json"
+        const val KEY_DISMISSED_AUTO_PARTIES_PREFIX = "dismissed_auto_parties_"
     }
 }
