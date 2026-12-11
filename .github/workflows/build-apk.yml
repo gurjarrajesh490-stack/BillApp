@@ -140,11 +140,35 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Copy KhataBill App Icon for Desktop Window
+      - name: Ensure 512x512 KhataBill App Icon for Desktop Build
         shell: pwsh
         run: |
-          if (Test-Path "app/src/main/res/mipmap-xxxhdpi/ic_launcher.png") {
-            Copy-Item "app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" "desktop/icon.png" -Force
+          Add-Type -AssemblyName System.Drawing
+          $iconPath = Join-Path (Get-Location) "desktop/icon.png"
+          $needsGen = -not (Test-Path $iconPath)
+          if (-not $needsGen) {
+            $img = [System.Drawing.Image]::FromFile($iconPath)
+            $w = $img.Width
+            $h = $img.Height
+            $img.Dispose()
+            Write-Host "Found desktop/icon.png (${w}x${h})"
+            if ($w -lt 256 -or $h -lt 256) { $needsGen = $true }
+          }
+          if ($needsGen) {
+            $srcPath = Join-Path (Get-Location) "app/src/main/res/drawable/ic_khatabill_icon_1796054743766.jpg"
+            if (-not (Test-Path $srcPath)) {
+              $srcPath = Join-Path (Get-Location) "app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"
+            }
+            $src = [System.Drawing.Image]::FromFile($srcPath)
+            $bmp = New-Object System.Drawing.Bitmap(512, 512)
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $g.DrawImage($src, 0, 0, 512, 512)
+            $g.Dispose()
+            $src.Dispose()
+            $bmp.Save($iconPath, [System.Drawing.Imaging.ImageFormat]::Png)
+            $bmp.Dispose()
+            Write-Host "Generated 512x512 desktop/icon.png from $srcPath"
           }
 
       - name: Install Desktop dependencies & build portable Windows EXE

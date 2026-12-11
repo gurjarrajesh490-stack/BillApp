@@ -29,6 +29,7 @@
       "icon.png"
     ],
     "win": {
+      "icon": "icon.png",
       "target": [
         {
           "target": "portable",
