@@ -82,6 +82,13 @@ interface BillingDataStore {
         ownerEmail: String,
         member: TeamMember,
     ): Result<Unit>
+    suspend fun ensureTeamWorkspaceLinksSynced(
+        ownerUid: String,
+        ownerCompanyName: String,
+        ownerEmail: String,
+        members: List<TeamMember>,
+        existingMemberEmails: List<String>,
+    ): Result<Unit> = Result.success(Unit)
     suspend fun deleteTeamMember(ownerUid: String, member: TeamMember): Result<Unit>
     suspend fun submitSubscriptionMandateRequest(request: SubscriptionMandateRequest): Result<Unit>
     suspend fun reviewSubscriptionMandateRequest(

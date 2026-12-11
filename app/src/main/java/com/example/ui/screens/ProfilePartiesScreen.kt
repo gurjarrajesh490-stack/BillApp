@@ -404,8 +404,16 @@ fun ProfilePartiesScreen(
                                         )
                                     }
                                 }
+                                val planLine = if (!isWorkspaceOwner) {
+                                    val firmLabel = currentProfile?.effectiveFirmName()?.takeIf { it.isNotBlank() }
+                                        ?: currentProfile?.companyName?.takeIf { it.isNotBlank() }
+                                        ?: "Shared Business"
+                                    "Staff Access • $firmLabel (Live Shared Data)"
+                                } else {
+                                    "${billingEntitlement.statusTitle} • Backup & Restore is on Home"
+                                }
                                 Text(
-                                    text = "${billingEntitlement.statusTitle} • Backup & Restore is on Home",
+                                    text = planLine,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                     maxLines = 1,

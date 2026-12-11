@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.Business
 import androidx.compose.material.icons.outlined.Dashboard
@@ -59,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -75,7 +77,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -169,6 +174,14 @@ fun KhataBillApp(
     var activeWorkspaceOwnerId by remember(currentUserId, isCloudSignedIn) {
         mutableStateOf(currentUserId)
     }
+    var userManuallyChoseOwnWorkspace by remember(currentUserId, isCloudSignedIn) {
+        mutableStateOf(false)
+    }
+    val selectWorkspace: (String) -> Unit = { ownerId ->
+        val target = ownerId.ifBlank { currentUserId }
+        userManuallyChoseOwnWorkspace = (target == currentUserId)
+        activeWorkspaceOwnerId = target
+    }
 
     val viewModel: KhataBillViewModel = viewModel(
         key = "${activeWorkspaceOwnerId}_${currentUserId}_$isCloudSignedIn",
@@ -222,11 +235,48 @@ fun KhataBillApp(
     val registeredUsersDirectory by viewModel.registeredUsersDirectory.collectAsStateWithLifecycle()
     val teamMembers by viewModel.teamMembers.collectAsStateWithLifecycle()
     val sharedWorkspaces by viewModel.sharedWorkspaces.collectAsStateWithLifecycle()
+    val sharedWorkspacesLoaded by viewModel.sharedWorkspacesLoaded.collectAsStateWithLifecycle()
     val membershipAccessState by viewModel.membershipAccessState.collectAsStateWithLifecycle()
     val periodReportsCache by viewModel.periodReportsCache.collectAsStateWithLifecycle()
     val reportLoading by viewModel.reportLoading.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+
+    // Automatically open the employer's shared business workspace for invited staff so they
+    // immediately see all bills, customers, inventory, expenses, khata & reports on sign-in.
+    LaunchedEffect(
+        isCloudSignedIn,
+        currentUserId,
+        activeWorkspaceOwnerId,
+        sharedWorkspaces,
+        sharedWorkspacesLoaded,
+        userManuallyChoseOwnWorkspace,
+    ) {
+        if (!isCloudSignedIn) return@LaunchedEffect
+        if (activeWorkspaceOwnerId == currentUserId &&
+            !userManuallyChoseOwnWorkspace &&
+            sharedWorkspaces.isNotEmpty()
+        ) {
+            activeWorkspaceOwnerId = sharedWorkspaces.first().ownerUid
+        } else if (activeWorkspaceOwnerId != currentUserId &&
+            sharedWorkspacesLoaded &&
+            sharedWorkspaces.none { it.ownerUid == activeWorkspaceOwnerId }
+        ) {
+            activeWorkspaceOwnerId = currentUserId
+        }
+    }
+
+    // Keep shared team workspaces fresh whenever the app resumes to the foreground
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshWorkspaceOnResume()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(snackbarMessage) {
@@ -565,7 +615,7 @@ fun KhataBillApp(
                             }
                         },
                         onSwitchWorkspace = { ownerId ->
-                            activeWorkspaceOwnerId = ownerId.ifBlank { currentUserId }
+                            selectWorkspace(ownerId)
                         },
                         onPurchasePlan = { plan ->
                             viewModel.purchasePlaySubscription(context.findActivity(), plan)
@@ -736,6 +786,14 @@ fun KhataBillApp(
 
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     if (activeWorkspaceOwnerId != currentUserId) {
+                        val activeLinkName = sharedWorkspaces
+                            .firstOrNull { it.ownerUid == activeWorkspaceOwnerId }
+                            ?.ownerCompanyName
+                            .orEmpty()
+                        val workspaceLabel = activeProfile.effectiveFirmName()
+                            .ifBlank { activeProfile.companyName }
+                            .ifBlank { activeLinkName }
+                            .ifBlank { "Shared Firm" }
                         Surface(
                             color = MaterialTheme.colorScheme.secondaryContainer,
                             modifier = Modifier.fillMaxWidth().testTag("shared_workspace_banner"),
@@ -743,12 +801,12 @@ fun KhataBillApp(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = "Team Workspace: ${activeProfile.companyName.ifBlank { "Shared Firm" }}",
+                                    text = "Staff Access: $workspaceLabel",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -756,8 +814,18 @@ fun KhataBillApp(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
+                                IconButton(
+                                    onClick = { viewModel.refreshWorkspaceNow(showFeedback = true) },
+                                    modifier = Modifier.testTag("refresh_shared_workspace_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Refresh,
+                                        contentDescription = "Sync latest business data",
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    )
+                                }
                                 TextButton(
-                                    onClick = { activeWorkspaceOwnerId = currentUserId },
+                                    onClick = { selectWorkspace(currentUserId) },
                                     modifier = Modifier.testTag("switch_back_own_workspace"),
                                 ) {
                                     Text("My Business")
@@ -818,7 +886,7 @@ fun KhataBillApp(
                                             }
                                             Spacer(Modifier.width(8.dp))
                                             Button(
-                                                onClick = { activeWorkspaceOwnerId = firstFirm.ownerUid },
+                                                onClick = { selectWorkspace(firstFirm.ownerUid) },
                                                 shape = RoundedCornerShape(10.dp),
                                                 modifier = Modifier.testTag("dashboard_open_shared_firm_button"),
                                             ) {
@@ -983,7 +1051,7 @@ fun KhataBillApp(
                             signedInUserId = currentUserId,
                             isWorkspaceOwner = viewModel.isWorkspaceOwner,
                             onSwitchWorkspace = { ownerId ->
-                                activeWorkspaceOwnerId = ownerId.ifBlank { currentUserId }
+                                selectWorkspace(ownerId)
                             },
                             onPurchasePlan = { plan ->
                                 viewModel.purchasePlaySubscription(context.findActivity(), plan)

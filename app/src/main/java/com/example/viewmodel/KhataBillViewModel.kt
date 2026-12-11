@@ -185,6 +185,9 @@ class KhataBillViewModel(
     private val _sharedWorkspaces = MutableStateFlow<List<WorkspaceLink>>(emptyList())
     val sharedWorkspaces: StateFlow<List<WorkspaceLink>> = _sharedWorkspaces.asStateFlow()
 
+    private val _sharedWorkspacesLoaded = MutableStateFlow(false)
+    val sharedWorkspacesLoaded: StateFlow<Boolean> = _sharedWorkspacesLoaded.asStateFlow()
+
     val subscriptionRequests: StateFlow<List<SubscriptionMandateRequest>> =
         repository.observeSubscriptionRequests(signedInUserId, isAppAdmin)
             .catch { error ->
@@ -258,7 +261,9 @@ class KhataBillViewModel(
 
     private var workspaceSessionLoaded = false
     private var workspaceSessionLoading = false
+    private var lastWorkspaceLoadMillis = 0L
     private var lastSyncedPlanKey: String? = null
+    private var teamLinksAutoSyncedThisSession = false
 
     private val autoPurgedMovementIds = mutableSetOf<String>()
     private val autoSyncedPartyKeys = mutableSetOf<String>()
@@ -269,17 +274,25 @@ class KhataBillViewModel(
     init {
         playBillingService.initializeBilling()
         bootstrapLightweightMembershipMetadata()
+        observeSharedWorkspacesRealtime()
         observeMembershipGateForSessionLoading()
         if (isWorkspaceOwner) {
             viewModelScope.launch {
-                billingEntitlement.collect { entitlement ->
+                combine(billingEntitlement, billingConnectionStatus) { entitlement, status ->
+                    entitlement to status
+                }.collect { (entitlement, status) ->
+                    // Do not overwrite an owner's active cloud plan with "free" while Play Billing is still connecting
+                    val playReady = status == BillingConnectionStatus.CONNECTED_LIVE ||
+                        status == BillingConnectionStatus.UNAVAILABLE_TEST_ONLY
+                    if (!entitlement.isActive && !playReady) return@collect
+
                     val currentPlanId = if (entitlement.isActive && entitlement.productId.isNotBlank()) {
                         entitlement.productId
                     } else {
                         "free"
                     }
-                    val status = if (entitlement.isActive && currentPlanId != "free") "active" else "free"
-                    val key = "$currentPlanId|$status"
+                    val planState = if (entitlement.isActive && currentPlanId != "free") "active" else "free"
+                    val key = "$currentPlanId|$planState"
                     if (key != lastSyncedPlanKey) {
                         lastSyncedPlanKey = key
                         repository.syncUserSessionProfile(
@@ -287,7 +300,7 @@ class KhataBillViewModel(
                             email = userEmail,
                             displayName = userDisplayName,
                             currentPlan = currentPlanId,
-                            planStatus = status,
+                            planStatus = planState,
                         )
                     }
                 }
@@ -321,7 +334,12 @@ class KhataBillViewModel(
             }
             settingsRes.onSuccess { _appSubscriptionSettings.value = it }
             configRes.onSuccess { _subscriptionConfig.value = it }
-            workspacesRes.onSuccess { _sharedWorkspaces.value = it }
+            workspacesRes.onSuccess {
+                _sharedWorkspaces.value = it
+                _sharedWorkspacesLoaded.value = true
+            }.onFailure {
+                _sharedWorkspacesLoaded.value = true
+            }
 
             var profileRes = repository.fetchProfileOnce(currentUserId)
             val existingProfile = profileRes.getOrNull()
@@ -337,6 +355,49 @@ class KhataBillViewModel(
             }
             _profileLoaded.value = true
         }
+    }
+
+    /**
+     * Lightweight listener on `workspace_links` scoped to the signed-in user's Gmail so newly
+     * invited staff immediately detect their employer's firm without restarting the app.
+     */
+    private fun observeSharedWorkspacesRealtime() {
+        val lookupEmail = userEmail.ifBlank { Firebase.auth.currentUser?.email.orEmpty() }.trim()
+        if (lookupEmail.isBlank()) {
+            _sharedWorkspacesLoaded.value = true
+            return
+        }
+        viewModelScope.launch {
+            repository.observeSharedWorkspaces(lookupEmail)
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                    Log.w(TAG, "Shared workspaces observer failed", error)
+                }
+                .collect { links ->
+                    _sharedWorkspaces.value = links
+                    _sharedWorkspacesLoaded.value = true
+                }
+        }
+    }
+
+    fun refreshWorkspaceNow(showFeedback: Boolean = true) {
+        if (membershipAccessState.value !is MembershipAccessState.Active) return
+        viewModelScope.launch {
+            refreshProfileOnce()
+            loadActiveWorkspaceSession(force = true)
+            if (showFeedback) {
+                _snackbarMessage.value = "Workspace data synced!"
+            }
+        }
+    }
+
+    fun refreshWorkspaceOnResume() {
+        if (membershipAccessState.value !is MembershipAccessState.Active) return
+        val shouldAutoRefresh = !isWorkspaceOwner || _teamMembers.value.any { it.active }
+        if (!shouldAutoRefresh) return
+        val now = System.currentTimeMillis()
+        if (now - lastWorkspaceLoadMillis < RESUME_REFRESH_COOLDOWN_MS) return
+        refreshWorkspaceNow(showFeedback = false)
     }
 
     private fun observeMembershipGateForSessionLoading() {
@@ -424,8 +485,26 @@ class KhataBillViewModel(
                 }
 
                 workspaceSessionLoaded = true
+                lastWorkspaceLoadMillis = System.currentTimeMillis()
                 invalidateReportCache()
                 migrateLegacyPrefsQuickLists()
+                if (isWorkspaceOwner && !teamLinksAutoSyncedThisSession) {
+                    val activeMembers = _teamMembers.value.filter { it.active && it.email.isNotBlank() }
+                    if (activeMembers.isNotEmpty()) {
+                        teamLinksAutoSyncedThisSession = true
+                        val prof = (_profileState.value as? UiState.Success)?.data
+                        val firmName = prof?.effectiveFirmName()?.takeIf { it.isNotBlank() }
+                            ?: prof?.companyName?.takeIf { it.isNotBlank() }
+                            ?: "Shared Business"
+                        repository.ensureTeamWorkspaceLinksSynced(
+                            ownerUid = currentUserId,
+                            ownerCompanyName = firmName,
+                            ownerEmail = userEmail,
+                            members = activeMembers,
+                            existingMemberEmails = prof?.memberEmails.orEmpty(),
+                        )
+                    }
+                }
                 if (isWorkspaceOwner && repository is SyncedBillingDataStore && repository.hasPendingOfflineWrites()) {
                     autoSyncPendingOfflineData(repository)
                 }
@@ -2288,6 +2367,7 @@ class KhataBillViewModel(
     private companion object {
         const val TAG = "KhataBillVM"
         const val STOP_TIMEOUT_MILLIS = 5000L
+        const val RESUME_REFRESH_COOLDOWN_MS = 20_000L
         const val PREFS_NAME = "khatabill_settings_prefs"
         const val KEY_AI_SMART_SCAN_ENABLED = "ai_smart_scan_enabled"
         const val KEY_SAVED_SHIPPING_ADDRESSES = "saved_shipping_addresses_json"

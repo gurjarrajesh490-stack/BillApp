@@ -58,6 +58,19 @@ object MembershipAccessGate {
             return MembershipAccessState.Checking
         }
 
+        // 3B. Workspace owner's active cloud/Google Play plan or App Admin workspace grants access
+        // (essential for invited staff members whose own Google Play account is on the Free tier)
+        if (profile != null && SubscriptionCalculator.isAppAdminEmail(profile.email)) {
+            return MembershipAccessState.Active(badgeLabel = "Shared Business Active")
+        }
+        if (profile != null &&
+            profile.planStatus.equals("active", ignoreCase = true) &&
+            profile.currentPlan.isNotBlank() &&
+            !profile.currentPlan.equals("free", ignoreCase = true)
+        ) {
+            return MembershipAccessState.Active(badgeLabel = "Active Plan")
+        }
+
         // 4. Read existing BusinessProfile subscription/trial fields via existing SubscriptionCalculator
         val snapshot = SubscriptionCalculator.resolveSnapshot(
             profile = profile,

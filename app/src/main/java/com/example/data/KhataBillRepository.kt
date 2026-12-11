@@ -402,7 +402,9 @@ class KhataBillRepository(
 
     override fun observeSharedWorkspaces(memberEmail: String): Flow<List<WorkspaceLink>> = flow {
         val uid = requireAuthenticatedUid()
-        val cleanEmail = memberEmail.trim().lowercase(Locale.US)
+        val cleanEmail = memberEmail.ifBlank { auth.currentUser?.email.orEmpty() }
+            .trim()
+            .lowercase(Locale.US)
         if (cleanEmail.isBlank()) {
             emit(emptyList())
             return@flow
@@ -836,17 +838,19 @@ class KhataBillRepository(
     }
 
     override suspend fun fetchSharedWorkspacesOnce(memberEmail: String): Result<List<WorkspaceLink>> {
-        val clean = memberEmail.trim().lowercase(Locale.US)
-        if (clean.isBlank()) return Result.success(emptyList())
         val path = "workspace_links"
         return try {
-            requireAuthenticatedUid()
+            val uid = requireAuthenticatedUid()
+            val clean = memberEmail.ifBlank { auth.currentUser?.email.orEmpty() }
+                .trim()
+                .lowercase(Locale.US)
+            if (clean.isBlank()) return Result.success(emptyList())
             val snap = workspaceLinksCol()
                 .whereEqualTo("memberEmail", clean)
                 .get()
                 .await()
             val links = snap.toObjects(WorkspaceLink::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                .filter { it.active }
+                .filter { it.active && it.ownerUid.isNotBlank() && it.ownerUid != uid }
             Result.success(links)
         } catch (e: CancellationException) {
             throw e
@@ -1387,6 +1391,91 @@ class KhataBillRepository(
                 ).await()
             }
 
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun ensureTeamWorkspaceLinksSynced(
+        ownerUid: String,
+        ownerCompanyName: String,
+        ownerEmail: String,
+        members: List<TeamMember>,
+        existingMemberEmails: List<String>,
+    ): Result<Unit> {
+        var path = "users/$ownerUid"
+        return try {
+            val uid = requireOwnUserId(ownerUid)
+            val activeMembers = members.filter { it.active && it.email.isNotBlank() }
+            if (activeMembers.isEmpty()) return Result.success(Unit)
+
+            val expectedEmails = activeMembers
+                .map { it.email.trim().lowercase(Locale.US) }
+                .distinct()
+                .take(20)
+            val existingSet = existingMemberEmails
+                .map { it.trim().lowercase(Locale.US) }
+                .filter { it.isNotBlank() }
+                .toSet()
+
+            if (expectedEmails.toSet() != existingSet) {
+                path = userDoc(uid).path
+                userDoc(uid).update(
+                    mapOf(
+                        "memberEmails" to expectedEmails,
+                        "accountMode" to AccountMode.MULTI_USER.name,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
+
+            val firmName = ownerCompanyName.trim().ifBlank { "Shared Workspace" }.take(150)
+            val cleanOwnerEmail = ownerEmail.ifBlank { auth.currentUser?.email.orEmpty() }
+                .trim()
+                .lowercase(Locale.US)
+                .take(150)
+
+            for (member in activeMembers.take(20)) {
+                val cleanEmail = member.email.trim().lowercase(Locale.US).take(150)
+                if (cleanEmail.isBlank()) continue
+                val cleanName = member.name.trim().ifBlank { cleanEmail.substringBefore("@") }.take(120)
+                val role = TeamRole.fromRaw(member.role).name
+                val linkRef = workspaceLinksCol().document(workspaceLinkId(uid, cleanEmail))
+                path = linkRef.path
+                val existingLink = linkRef.get().await()
+                if (!existingLink.exists()) {
+                    linkRef.set(
+                        mapOf(
+                            "ownerUid" to uid,
+                            "ownerCompanyName" to firmName,
+                            "ownerEmail" to cleanOwnerEmail,
+                            "memberEmail" to cleanEmail,
+                            "memberName" to cleanName,
+                            "role" to role,
+                            "active" to true,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                } else if (existingLink.getBoolean("active") != true ||
+                    existingLink.getString("ownerCompanyName").orEmpty() != firmName
+                ) {
+                    linkRef.update(
+                        mapOf(
+                            "ownerCompanyName" to firmName,
+                            "ownerEmail" to cleanOwnerEmail,
+                            "memberName" to cleanName,
+                            "role" to role,
+                            "active" to true,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

@@ -266,6 +266,20 @@ class SyncedBillingDataStore(
         member: TeamMember,
     ): Result<Unit> = cloud.saveTeamMember(ownerUid, ownerCompanyName, ownerEmail, member)
 
+    override suspend fun ensureTeamWorkspaceLinksSynced(
+        ownerUid: String,
+        ownerCompanyName: String,
+        ownerEmail: String,
+        members: List<TeamMember>,
+        existingMemberEmails: List<String>,
+    ): Result<Unit> = cloud.ensureTeamWorkspaceLinksSynced(
+        ownerUid = ownerUid,
+        ownerCompanyName = ownerCompanyName,
+        ownerEmail = ownerEmail,
+        members = members,
+        existingMemberEmails = existingMemberEmails,
+    )
+
     override suspend fun deleteTeamMember(ownerUid: String, member: TeamMember): Result<Unit> =
         cloud.deleteTeamMember(ownerUid, member)
 

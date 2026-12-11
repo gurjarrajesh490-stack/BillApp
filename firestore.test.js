@@ -507,11 +507,26 @@ test("Multi-user team access & workspace_links: invited verified member can acce
     })
   );
 
-  // Staff can discover shared workspace via scoped query and read/create parties
+  // Staff can discover shared workspace via scoped query and read ALL owner business collections
   await assertSucceeds(
     staffDb.collection("workspace_links").where("memberEmail", "==", "staff.billing@example.com").get()
   );
   await assertSucceeds(staffDb.collection("users").doc(ALICE_UID).get());
+  await assertSucceeds(staffDb.collection("users").doc(ALICE_UID).collection("invoices").get());
+  await assertSucceeds(staffDb.collection("users").doc(ALICE_UID).collection("inventory").get());
+  await assertSucceeds(staffDb.collection("users").doc(ALICE_UID).collection("parties").get());
+  await assertSucceeds(staffDb.collection("users").doc(ALICE_UID).collection("stock_movements").get());
+  await assertSucceeds(staffDb.collection("users").doc(ALICE_UID).collection("expenses").get());
+  await assertSucceeds(staffDb.collection("users").doc(ALICE_UID).collection("party_payments").get());
+  await assertSucceeds(staffDb.collection("users").doc(ALICE_UID).collection("shipping_addresses").get());
+  await assertSucceeds(staffDb.collection("users").doc(ALICE_UID).collection("vehicles").get());
+  await assertSucceeds(staffDb.collection("users").doc(ALICE_UID).collection("team_members").get());
+  await assertSucceeds(
+    staffDb.collection("users").doc(ALICE_UID).update({
+      nextInvoiceNumber: 1002,
+      updatedAt: nowPast(400),
+    })
+  );
   await assertSucceeds(
     staffDb.collection("users").doc(ALICE_UID).collection("parties").doc("party_staff_1").set({
       userId: ALICE_UID,
