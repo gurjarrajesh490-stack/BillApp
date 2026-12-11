@@ -88,7 +88,7 @@ service cloud.firestore {
         data.get('logoBase64', '') is string && data.get('logoBase64', '').size() <= 150000 &&
         data.get('signatureBase64', '') is string && data.get('signatureBase64', '').size() <= 150000 &&
         data.get('declaration', '') is string && data.get('declaration', '').size() <= 500 &&
-        data.get('invoiceTemplate', 'CLASSIC_GST') in ['CLASSIC_GST', 'SIMPLE', 'PROFESSIONAL', 'MODERN'] &&
+        data.get('invoiceTemplate', 'CLASSIC_GST') in ['', 'CLASSIC_GST', 'SIMPLE', 'PROFESSIONAL', 'MODERN'] &&
         data.get('accountMode', 'SINGLE_USER') in ['SINGLE_USER', 'MULTI_USER'] &&
         data.get('subscriptionStatus', 'TRIAL') in ['TRIAL', 'ACTIVE', 'PENDING_MANDATE', 'EXPIRED'] &&
         data.get('currentPlan', 'free') in [
@@ -358,10 +358,24 @@ service cloud.firestore {
     // --- SHARED WORKSPACE ACCESS LINKS (MULTI-USER TEAM DISCOVERY) ---
 
     match /workspace_links/{linkId} {
-      allow get, list: if isAuthenticated() &&
-        request.auth.token.email != null &&
-        request.auth.token.email_verified == true &&
-        (resource.data.ownerUid == request.auth.uid || resource.data.memberEmail == request.auth.token.email.lower());
+      allow get: if isAuthenticated() && isValidId(linkId) && (
+        (resource == null &&
+          linkId.size() > request.auth.uid.size() &&
+          linkId[0:request.auth.uid.size() + 1] == request.auth.uid + '_') ||
+        (resource != null && (
+          resource.data.ownerUid == request.auth.uid ||
+          ('email' in request.auth.token &&
+            request.auth.token.email_verified == true &&
+            resource.data.memberEmail == request.auth.token.email.lower())
+        ))
+      );
+
+      allow list: if isAuthenticated() && (
+        resource.data.ownerUid == request.auth.uid ||
+        ('email' in request.auth.token &&
+          request.auth.token.email_verified == true &&
+          resource.data.memberEmail == request.auth.token.email.lower())
+      );
 
       allow create: if isAuthenticated() &&
         isValidId(linkId) &&

@@ -1297,9 +1297,20 @@ class KhataBillRepository(
             // Ensure owner's profile exists before attaching memberEmails
             ensureTrialInitialized(uid, 3).getOrThrow()
 
-            val docRef = if (member.id.isBlank()) teamMembersCol(uid).document() else teamMembersCol(uid).document(member.id)
+            // Reuse existing team_members doc if this Gmail was already added (prevents duplicate seats on retry)
+            val existingMembersSnap = teamMembersCol(uid).get().await()
+            val matchedByEmailId = if (member.id.isBlank()) {
+                existingMembersSnap.documents.firstOrNull { doc ->
+                    doc.getString("email")?.trim()?.equals(cleanEmail, ignoreCase = true) == true
+                }?.id.orEmpty()
+            } else {
+                member.id
+            }
+
+            val isUpdateExisting = matchedByEmailId.isNotBlank()
+            val docRef = if (!isUpdateExisting) teamMembersCol(uid).document() else teamMembersCol(uid).document(matchedByEmailId)
             path = docRef.path
-            if (member.id.isBlank()) {
+            if (!isUpdateExisting) {
                 docRef.set(
                     mapOf(
                         "userId" to uid,
@@ -1334,6 +1345,7 @@ class KhataBillRepository(
                 .distinct()
                 .take(20)
 
+            path = userDoc(uid).path
             userDoc(uid).update(
                 mapOf(
                     "memberEmails" to activeEmails,
@@ -1345,6 +1357,7 @@ class KhataBillRepository(
             // Create/update discovery link in workspace_links/{linkId}
             val linkId = workspaceLinkId(uid, cleanEmail)
             val linkRef = workspaceLinksCol().document(linkId)
+            path = linkRef.path
             val existingLink = linkRef.get().await()
             val firmName = ownerCompanyName.trim().ifBlank { "Shared Workspace" }.take(150)
             if (existingLink.exists()) {

@@ -462,7 +462,8 @@ test("Multi-user team access & workspace_links: invited verified member can acce
     })
   );
 
-  // Owner adds team member + workspace link
+  // Owner adds team member + checks non-existent deterministic workspace_links/{ownerUid}_{email} before creating (exact Kotlin saveTeamMember flow)
+  const linkId = `${ALICE_UID}_staff_billing_example_com`;
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).collection("team_members").doc("mem_1").set({
       userId: ALICE_UID,
@@ -475,8 +476,12 @@ test("Multi-user team access & workspace_links: invited verified member can acce
       updatedAt: created,
     })
   );
+  // Pre-create existence check on non-existent owner-prefixed link doc MUST succeed for owner and FAIL for strangers
+  await assertSucceeds(aliceDb.collection("workspace_links").doc(linkId).get());
+  await assertFails(bobDb.collection("workspace_links").doc(linkId).get());
+
   await assertSucceeds(
-    aliceDb.collection("workspace_links").doc("link_alice_staff").set({
+    aliceDb.collection("workspace_links").doc(linkId).set({
       ownerUid: ALICE_UID,
       ownerCompanyName: "SHREE BALAJI TRANSPORT",
       ownerEmail: "alice@example.com",
@@ -486,6 +491,19 @@ test("Multi-user team access & workspace_links: invited verified member can acce
       active: true,
       createdAt: created,
       updatedAt: created,
+    })
+  );
+
+  // Subsequent get + partial update on existing workspace link succeeds for owner
+  await assertSucceeds(aliceDb.collection("workspace_links").doc(linkId).get());
+  await assertSucceeds(
+    aliceDb.collection("workspace_links").doc(linkId).update({
+      ownerCompanyName: "SHREE BALAJI TRANSPORT",
+      ownerEmail: "alice@example.com",
+      memberName: "Ramesh Senior Accountant",
+      role: "MANAGER",
+      active: true,
+      updatedAt: nowPast(500),
     })
   );
 
@@ -527,7 +545,7 @@ test("Multi-user team access & workspace_links: invited verified member can acce
   // Uninvited Bob is blocked from workspace and workspace_links
   await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("parties").get());
-  await assertFails(bobDb.collection("workspace_links").doc("link_alice_staff").get());
+  await assertFails(bobDb.collection("workspace_links").doc(linkId).get());
 });
 
 test("Subscription anti-tamper & PhonePe mandate approvals: users cannot self-activate; admin approves monthly cycle", async () => {
