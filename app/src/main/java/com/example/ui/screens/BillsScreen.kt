@@ -224,7 +224,7 @@ fun BillsScreen(
                 inv.items.any { it.description.contains(q, ignoreCase = true) }
 
             matchesFilter && matchesParty && matchesMonth && matchesDateRange && matchesSearch
-        }
+        }.let { IndianGstCalculator.sortInvoicesDescendingByNumber(it) }
     }
 
     // Keep selection scoped cleanly to currently filtered bills

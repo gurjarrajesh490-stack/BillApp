@@ -246,7 +246,7 @@ class LocalBillingStore(context: Context) : BillingDataStore {
     }
 
     suspend fun mirrorInvoicesFromCloud(uid: String, invoices: List<Invoice>) = mutex.withLock {
-        _invoices.value = invoices
+        _invoices.value = IndianGstCalculator.sortInvoicesDescendingByNumber(invoices)
         lastSyncedUid = uid
         persistToDisk()
     }
@@ -1017,7 +1017,7 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                 } else {
                     invoiceList.add(0, finalInvoice)
                 }
-                _invoices.value = invoiceList
+                _invoices.value = IndianGstCalculator.sortInvoicesDescendingByNumber(invoiceList)
 
                 if (!isEdit && incrementProfileCounter) {
                     bumpInvoiceCounterInternal(userId, finalInvoice.invoiceNumber)
@@ -1072,7 +1072,7 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                     )
                     count++
                 }
-                _invoices.value = invoiceList
+                _invoices.value = IndianGstCalculator.sortInvoicesDescendingByNumber(invoiceList)
                 if (count > 0) {
                     val nextCounter = BackupRestoreManager.computeNextInvoiceCounter(
                         profileNextCounter = _profile.value?.nextInvoiceNumber,
@@ -1161,7 +1161,7 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                     if (idx >= 0) invoiceList[idx] = merged else invoiceList.add(0, merged)
                     restoredInvoicesCount++
                 }
-                _invoices.value = invoiceList
+                _invoices.value = IndianGstCalculator.sortInvoicesDescendingByNumber(invoiceList)
 
                 // 4. Advance auto-increment invoice counter to highest restored/existing invoice number + 1
                 val curProfile = _profile.value
@@ -1612,7 +1612,7 @@ class LocalBillingStore(context: Context) : BillingDataStore {
             _inventory.value = bundle.inventory.map {
                 it.copy(id = it.id.ifBlank { newId() }, userId = OFFLINE_USER_ID, createdAt = now, updatedAt = now)
             }.sortedBy { it.name.lowercase(Locale.US) }
-            _invoices.value = normalizedInvoices
+            _invoices.value = IndianGstCalculator.sortInvoicesDescendingByNumber(normalizedInvoices)
             _shippingAddresses.value = bundle.savedShippingAddresses.map {
                 it.copy(id = it.id.ifBlank { newId() }, userId = OFFLINE_USER_ID, createdAt = now, updatedAt = now)
             }.sortedBy { it.name.ifBlank { it.address }.lowercase(Locale.US) }

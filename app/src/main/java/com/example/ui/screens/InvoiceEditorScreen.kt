@@ -192,13 +192,16 @@ fun InvoiceEditorScreen(
     var editingItemIndex by remember { mutableStateOf<Int?>(null) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
-    val isDuplicateInvoiceNo = remember(invoiceNumber, existingInvoices, initialInvoice?.id) {
-        IndianGstCalculator.isDuplicateInvoiceNumber(
+    val invoiceNumberValidation = remember(invoiceNumber, billType, existingInvoices, profile, initialInvoice?.id) {
+        IndianGstCalculator.validateInvoiceNumberSequence(
             candidate = invoiceNumber,
+            billType = billType,
             existingInvoices = existingInvoices,
+            profile = profile,
             excludeInvoiceId = initialInvoice?.id.orEmpty(),
         )
     }
+    val hasInvoiceNumberError = invoiceNumber.isNotBlank() && !invoiceNumberValidation.isValid
 
     val effectiveBillingAddress = remember(buyerAddress, buyerCityPin) {
         listOf(buyerAddress.trim(), buyerCityPin.trim()).filter { it.isNotBlank() }.distinct().joinToString(", ")
@@ -307,7 +310,10 @@ fun InvoiceEditorScreen(
                         onClick = {
                             when {
                                 invoiceNumber.isBlank() -> validationError = "Enter an Invoice Number."
-                                isDuplicateInvoiceNo -> validationError = "Invoice #${invoiceNumber.trim()} already exists. Enter a unique invoice number."
+                                !invoiceNumberValidation.isValid -> {
+                                    validationError = invoiceNumberValidation.errorMessage
+                                        ?: "Invalid Invoice Number."
+                                }
                                 buyerName.isBlank() -> validationError = "Enter Buyer / Party Name."
                                 items.isEmpty() -> validationError = "Add at least one goods line item."
                                 else -> {
@@ -316,7 +322,7 @@ fun InvoiceEditorScreen(
                                 }
                             }
                         },
-                        enabled = !busy && !isDuplicateInvoiceNo,
+                        enabled = !busy && invoiceNumberValidation.isValid,
                         modifier = Modifier.height(48.dp).testTag("save_invoice_button"),
                     ) {
                         Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -425,17 +431,37 @@ fun InvoiceEditorScreen(
                         onValueChange = {
                             invoiceNumber = it
                             hasManuallyEditedInvoiceNo = true
-                            if (validationError?.contains("Invoice #", ignoreCase = true) == true) {
+                            if (validationError?.contains("Invoice", ignoreCase = true) == true) {
                                 validationError = null
                             }
                         },
                         label = { Text("Invoice No *") },
-                        isError = isDuplicateInvoiceNo,
+                        isError = hasInvoiceNumberError,
                         supportingText = {
-                            if (isDuplicateInvoiceNo) {
-                                Text("Duplicate invoice # — must be unique")
-                            } else if (!isEdit) {
-                                Text("Auto-next • Editable")
+                            when {
+                                hasInvoiceNumberError -> {
+                                    Text(
+                                        text = invoiceNumberValidation.errorMessage
+                                            ?: "Invalid invoice number",
+                                    )
+                                }
+                                !isEdit && billType == BillType.SALE -> {
+                                    val nextLabel = invoiceNumberValidation.expectedNextFormatted
+                                    Text(
+                                        if (invoiceNumberValidation.missingGapNumbers.isNotEmpty() &&
+                                            invoiceNumber.trim() in invoiceNumberValidation.missingGapNumbers
+                                        ) {
+                                            "Filling missing bill # • Sequential"
+                                        } else if (nextLabel != null) {
+                                            "Sequential • Next #$nextLabel"
+                                        } else {
+                                            "Auto-next • Editable"
+                                        },
+                                    )
+                                }
+                                !isEdit -> {
+                                    Text("Auto-next • Editable")
+                                }
                             }
                         },
                         singleLine = true,
@@ -448,6 +474,70 @@ fun InvoiceEditorScreen(
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
+                }
+                if (billType == BillType.SALE &&
+                    (invoiceNumberValidation.missingGapNumbers.isNotEmpty() || invoiceNumberValidation.isSkippedAhead)
+                ) {
+                    Surface(
+                        color = if (invoiceNumberValidation.isSkippedAhead) {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("invoice_sequence_helper_banner"),
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = if (invoiceNumberValidation.isSkippedAhead) {
+                                    "Number skip blocked — valid bill # chunein:"
+                                } else {
+                                    "Beech ke chhoote hue bill # (1-tap mein bharein):"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (invoiceNumberValidation.isSkippedAhead) {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                },
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                invoiceNumberValidation.missingGapNumbers.take(6).forEach { missingNo ->
+                                    FilterChip(
+                                        selected = invoiceNumber.trim().equals(missingNo, ignoreCase = true),
+                                        onClick = {
+                                            invoiceNumber = missingNo
+                                            hasManuallyEditedInvoiceNo = true
+                                            validationError = null
+                                        },
+                                        label = { Text("#$missingNo (Missing)") },
+                                        modifier = Modifier.testTag("fill_missing_invoice_$missingNo"),
+                                    )
+                                }
+                                invoiceNumberValidation.expectedNextFormatted?.let { nextSeq ->
+                                    FilterChip(
+                                        selected = invoiceNumber.trim().equals(nextSeq, ignoreCase = true),
+                                        onClick = {
+                                            invoiceNumber = nextSeq
+                                            hasManuallyEditedInvoiceNo = true
+                                            validationError = null
+                                        },
+                                        label = { Text("Next #$nextSeq") },
+                                        modifier = Modifier.testTag("use_next_sequential_invoice"),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(

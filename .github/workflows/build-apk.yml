@@ -1,4 +1,4 @@
-name: Build KhataBill APK & AAB
+name: Build KhataBill APK, AAB & Windows Desktop
 
 on:
   push:
@@ -9,7 +9,8 @@ permissions:
   contents: write
 
 jobs:
-  build-apk:
+  build-android:
+    name: Build Android APK & AAB
     runs-on: ubuntu-latest
 
     steps:
@@ -38,7 +39,7 @@ jobs:
             tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
             echo "Using consistent keystore from debug.keystore.base64."
           else
-            echo "::warning::debug.keystore.base64 not found! Generating temporary keystore — in-place APK updates & Google Sign-In will fail until DEBUG_KEYSTORE_BASE64 secret is set."
+            echo "::warning::debug.keystore.base64 not found! Generating temporary keystore."
             keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
@@ -56,7 +57,7 @@ jobs:
           elif [ -f app/google-services.json ]; then
             echo "Using app/google-services.json from repository."
           else
-            echo "::warning::app/google-services.json is missing! Google Sign-In & Cloud Sync will be disabled in this APK. Add GOOGLE_SERVICES_JSON in GitHub Actions Secrets."
+            echo "::warning::app/google-services.json is missing! Add GOOGLE_SERVICES_JSON in GitHub Actions Secrets."
           fi
 
       - name: Accept Android SDK licenses
@@ -66,7 +67,7 @@ jobs:
             yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           fi
 
-      - name: Build KhataBill APK and AAB
+      - name: Build KhataBill Debug APK and AAB
         run: gradle :app:assembleDebug :app:bundleDebug --no-daemon --no-build-cache
 
       - name: Build Play Store Signed Release AAB & APK (when release keystore secrets are set)
@@ -80,48 +81,33 @@ jobs:
             gradle :app:bundleRelease :app:assembleRelease --no-daemon --no-build-cache
           fi
 
-      - name: Prepare APK and AAB outputs
+      - name: Prepare APK and AAB outputs (always refresh KhataBill.aab)
         run: |
-          mkdir -p apk-output
+          mkdir -p release-assets apk-output
           BUILD_NUM="${{ github.run_number }}"
-          cp app/build/outputs/apk/debug/app-debug.apk "apk-output/KhataBill.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "release-assets/KhataBill.apk"
           cp app/build/outputs/apk/debug/app-debug.apk "apk-output/KhataBill-build-${BUILD_NUM}.apk"
-          cp app/build/outputs/bundle/debug/app-debug.aab "apk-output/KhataBill-debug.aab"
+          cp app/build/outputs/bundle/debug/app-debug.aab "release-assets/KhataBill-debug.aab"
           if [ -f app/build/outputs/bundle/release/app-release.aab ]; then
-            cp app/build/outputs/bundle/release/app-release.aab "apk-output/KhataBill-PLAY-STORE-RELEASE.aab"
+            cp app/build/outputs/bundle/release/app-release.aab "release-assets/KhataBill.aab"
+            cp app/build/outputs/bundle/release/app-release.aab "release-assets/KhataBill-PLAY-STORE-RELEASE.aab"
+          else
+            cp app/build/outputs/bundle/debug/app-debug.aab "release-assets/KhataBill.aab"
           fi
           if [ -f app/build/outputs/apk/release/app-release.apk ]; then
-            cp app/build/outputs/apk/release/app-release.apk "apk-output/KhataBill-release.apk"
+            cp app/build/outputs/apk/release/app-release.apk "release-assets/KhataBill-release.apk"
           fi
-          ls -lh apk-output/
+          ls -lh release-assets/
 
-      - name: Publish direct APK & AAB to GitHub Release (no ZIP needed)
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          FILES=(apk-output/KhataBill.apk apk-output/KhataBill-debug.aab)
-          [ -f apk-output/KhataBill-PLAY-STORE-RELEASE.aab ] && FILES+=(apk-output/KhataBill-PLAY-STORE-RELEASE.aab)
-          [ -f apk-output/KhataBill-release.apk ] && FILES+=(apk-output/KhataBill-release.apk)
-          if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest "${FILES[@]}" --clobber
-          else
-            gh release create latest "${FILES[@]}" \
-              --title "KhataBill Latest APK & AAB" \
-              --notes "Direct downloads (no ZIP extraction required): KhataBill.apk & AAB files"
-          fi
+      - name: Upload Android Release Assets for Publish Job
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-android-assets
+          path: release-assets/*
+          compression-level: 0
+          retention-days: 30
 
-          {
-            echo "## Direct Downloads (No ZIP Needed)"
-            echo ""
-            echo "- **[Download KhataBill.apk (Direct Install)](https://github.com/${{ github.repository }}/releases/download/latest/KhataBill.apk)**"
-            echo "- **[Download KhataBill-debug.aab](https://github.com/${{ github.repository }}/releases/download/latest/KhataBill-debug.aab)**"
-            if [ -f apk-output/KhataBill-PLAY-STORE-RELEASE.aab ]; then
-              echo "- **[Download KhataBill-PLAY-STORE-RELEASE.aab](https://github.com/${{ github.repository }}/releases/download/latest/KhataBill-PLAY-STORE-RELEASE.aab)**"
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload KhataBill APK (Store mode ZIP)
+      - name: Upload KhataBill APK (Store mode)
         uses: actions/upload-artifact@v7
         with:
           name: KhataBill-APK-build-${{ github.run_number }}
@@ -129,13 +115,136 @@ jobs:
           compression-level: 0
           retention-days: 30
 
-      - name: Upload KhataBill AAB (Store mode ZIP)
+      - name: Upload KhataBill AAB (Store mode)
         uses: actions/upload-artifact@v7
         with:
           name: KhataBill-AAB-build-${{ github.run_number }}
           path: |
-            apk-output/KhataBill-debug.aab
-            apk-output/KhataBill-PLAY-STORE-RELEASE.aab
+            release-assets/KhataBill.aab
+            release-assets/KhataBill-debug.aab
+            release-assets/KhataBill-PLAY-STORE-RELEASE.aab
           if-no-files-found: ignore
           compression-level: 0
           retention-days: 30
+
+  build-desktop:
+    name: Build Windows Desktop App (.exe)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Copy KhataBill App Icon for Desktop Window
+        shell: pwsh
+        run: |
+          if (Test-Path "app/src/main/res/mipmap-xxxhdpi/ic_launcher.png") {
+            Copy-Item "app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" "desktop/icon.png" -Force
+          }
+
+      - name: Install Desktop dependencies & build portable Windows EXE
+        working-directory: desktop
+        shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm install --no-audit --no-fund
+          npm run build:win
+          Get-ChildItem dist
+
+      - name: Upload Windows Desktop Release Asset
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-desktop-assets
+          path: desktop/dist/KhataBill-Desktop-Windows.exe
+          compression-level: 0
+          retention-days: 30
+
+      - name: Upload KhataBill Windows Desktop EXE Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: KhataBill-Desktop-Windows-build-${{ github.run_number }}
+          path: desktop/dist/KhataBill-Desktop-Windows.exe
+          compression-level: 0
+          retention-days: 30
+
+  publish-release:
+    name: Publish Updated APK, AAB & Windows Desktop to GitHub Release
+    needs: [ build-android, build-desktop ]
+    if: always() && needs.build-android.result == 'success'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Download Android Release Assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-android-assets
+          path: final-release
+
+      - name: Download Windows Desktop Release Asset
+        if: needs.build-desktop.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-desktop-assets
+          path: final-release
+
+      - name: Force-update latest tag & publish all fresh assets (APK, AAB, Desktop EXE)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          ls -lh final-release/
+
+          # Move the 'latest' git tag to this exact commit so Source code archives & timestamp update to 'now'
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -f latest "${{ github.sha }}"
+          git push -f origin refs/tags/latest
+
+          FILES=()
+          for f in final-release/*; do
+            [ -f "$f" ] && FILES+=("$f")
+          done
+
+          RELEASE_NOTES=$(printf '%s\n' \
+            "Direct downloads (no ZIP extraction required) — Build #${{ github.run_number }} (${{ github.sha }}):" \
+            "" \
+            "- **Android APK (Direct Install):** \`KhataBill.apk\`" \
+            "- **Android App Bundle (AAB):** \`KhataBill.aab\` (always refreshed)" \
+            "- **Windows Desktop App (.exe):** \`KhataBill-Desktop-Windows.exe\` (portable, double-click to run — supports importing Android \`billing_backup_*.json\`)")
+
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest "${FILES[@]}" --clobber
+            gh release edit latest \
+              --title "KhataBill Latest APK, AAB & Windows Desktop" \
+              --notes "$RELEASE_NOTES" \
+              --latest
+          else
+            gh release create latest "${FILES[@]}" \
+              --title "KhataBill Latest APK, AAB & Windows Desktop" \
+              --notes "$RELEASE_NOTES" \
+              --latest
+          fi
+
+          {
+            echo "## Direct Downloads (Build #${{ github.run_number }})"
+            echo ""
+            echo "- **[Download KhataBill.apk (Android Direct Install)](https://github.com/${{ github.repository }}/releases/download/latest/KhataBill.apk)**"
+            echo "- **[Download KhataBill.aab (Android Bundle)](https://github.com/${{ github.repository }}/releases/download/latest/KhataBill.aab)**"
+            if [ -f final-release/KhataBill-Desktop-Windows.exe ]; then
+              echo "- **[Download KhataBill-Desktop-Windows.exe (Windows PC App)](https://github.com/${{ github.repository }}/releases/download/latest/KhataBill-Desktop-Windows.exe)**"
+            fi
+            if [ -f final-release/KhataBill-PLAY-STORE-RELEASE.aab ]; then
+              echo "- **[Download KhataBill-PLAY-STORE-RELEASE.aab](https://github.com/${{ github.repository }}/releases/download/latest/KhataBill-PLAY-STORE-RELEASE.aab)**"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

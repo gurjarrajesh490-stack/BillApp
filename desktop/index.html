@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KhataBill Desktop — GST Billing & Accounting</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand-box">
+        <div class="brand-badge">KB</div>
+        <div>
+          <div class="brand-title" id="sidebarFirmName">KhataBill Desktop</div>
+          <div class="brand-sub">GST Billing • P&amp;L • CA Export</div>
+        </div>
+      </div>
+
+      <button class="nav-btn active" data-tab="dashboard">📊 Dashboard</button>
+      <button class="nav-btn" data-tab="newBill">🧾 New GST Bill</button>
+      <button class="nav-btn" data-tab="bills">📑 All Bills</button>
+      <button class="nav-btn" data-tab="parties">👥 Customers &amp; Khata</button>
+      <button class="nav-btn" data-tab="stock">📦 Stock &amp; Inventory</button>
+      <button class="nav-btn" data-tab="expenses">💸 Expenses</button>
+      <button class="nav-btn" data-tab="reports">📈 Reports, P&amp;L &amp; CA</button>
+      <button class="nav-btn" data-tab="settings">⚙️ Settings &amp; Security</button>
+
+      <div class="sidebar-footer">
+        <button class="btn btn-emerald" id="quickCaBtn">📤 Instant CA Share</button>
+        <button class="btn" id="quickImportBtn">📥 Import Android Backup</button>
+        <button class="btn" id="quickExportBtn">💾 Export Backup JSON</button>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <h1 id="pageTitle">Dashboard</h1>
+        <div class="topbar-actions">
+          <button class="btn btn-emerald" id="topCaBtn">CA Share</button>
+          <button class="btn btn-primary" id="topNewBillBtn">+ New GST Invoice</button>
+        </div>
+      </header>
+      <div class="content-scroll" id="mainContent"></div>
+    </main>
+  </div>
+
+  <!-- CA Quick Share Modal -->
+  <div class="modal-backdrop" id="caModal">
+    <div class="modal-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <h2 style="margin:0;">Instant CA Share &amp; Export</h2>
+        <button class="btn btn-sm" id="closeCaModalBtn">Close</button>
+      </div>
+      <div id="caModalBody"></div>
+    </div>
+  </div>
+
+  <!-- PIN Lock Overlay -->
+  <div class="lock-overlay" id="lockOverlay">
+    <div class="lock-box">
+      <div class="brand-badge" style="margin:0 auto 14px;width:54px;height:54px;font-size:22px;">🔒</div>
+      <h2 style="margin:0 0 6px;">KhataBill Locked</h2>
+      <div style="font-size:13px;color:#cbd5e1;" id="lockSubtitle">Enter your 4-digit App PIN to unlock</div>
+      <input type="password" inputmode="numeric" maxlength="4" class="lock-input" id="lockPinInput" placeholder="••••" />
+      <div id="lockError" style="color:#fca5a5;font-size:12.5px;min-height:18px;margin-bottom:10px;"></div>
+      <button class="btn btn-primary" style="width:100%;padding:11px;" id="unlockPinBtn">Unlock KhataBill</button>
+    </div>
+  </div>
+
+  <!-- Print-only GST Tax Invoice Area -->
+  <div id="printSheet"></div>
+
+  <div class="toast" id="toast"></div>
+  <script src="app.js"></script>
+</body>
+</html>

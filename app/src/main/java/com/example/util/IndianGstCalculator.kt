@@ -854,9 +854,171 @@ object IndianGstCalculator {
         return "$prefix$formattedDigits"
     }
 
+    data class InvoiceNumberValidation(
+        val isValid: Boolean,
+        val isDuplicate: Boolean = false,
+        val isSkippedAhead: Boolean = false,
+        val errorMessage: String? = null,
+        val highestExistingFormatted: String? = null,
+        val expectedNextFormatted: String? = null,
+        val missingGapNumbers: List<String> = emptyList(),
+    )
+
+    private const val MAX_GAP_SCAN_WINDOW = 500L
+    private const val AUTO_FILL_GAP_WINDOW = 100L
+
     /**
-     * Scans all saved invoices to determine the highest invoice number (preserving prefix & zero-padding,
-     * e.g., INV-045 -> INV-046, 45 -> 46, SB/26-27/009 -> SB/26-27/010) and guarantees uniqueness.
+     * Finds missing sequential invoice numbers (e.g., if 1001, 1002, 1004 exist -> returns ["1003"])
+     * within the active sequence up to the highest existing invoice of the same bill type.
+     */
+    fun findMissingInvoiceNumbers(
+        existingInvoices: List<Invoice>,
+        billType: BillType,
+        excludeInvoiceId: String = "",
+        maxResults: Int = 12,
+    ): List<String> {
+        val sameType = existingInvoices.filter {
+            it.id != excludeInvoiceId && it.billType == billType.name
+        }
+        if (sameType.size < 2) return emptyList()
+
+        val parsedEntries = sameType.mapNotNull { parseInvoiceNumberParts(it.invoiceNumber) }
+        if (parsedEntries.size < 2) return emptyList()
+
+        val bestParsed = parsedEntries.maxByOrNull { it.number } ?: return emptyList()
+        val maxNum = bestParsed.number
+        val minNum = parsedEntries.minOf { it.number }
+        if (maxNum <= minNum + 1L) return emptyList()
+
+        val existingNums = parsedEntries.map { it.number }.toSet()
+        val scanStart = maxOf(minNum, maxNum - MAX_GAP_SCAN_WINDOW)
+        val missing = mutableListOf<String>()
+        var n = scanStart
+        while (n < maxNum && missing.size < maxResults) {
+            if (n !in existingNums) {
+                missing.add(formatIncrementedInvoiceNumber(bestParsed.prefix, n, bestParsed.digitWidth))
+            }
+            n++
+        }
+        return missing
+    }
+
+    /**
+     * Strictly validates an invoice number:
+     * 1. Rejects blank or duplicate numbers (for all bill types).
+     * 2. For SALE invoices when previous Sale bills exist:
+     *    - Blocks skipping ahead beyond (highestExistingSaleNumber + 1), preventing accidental gaps.
+     *    - Allows filling any missing gap number in between (e.g., #1003 when #1001, #1002, #1004 exist)
+     *      or using the exact next sequential number (highest + 1).
+     * 3. For PURCHASE bills: allows external supplier invoice numbers while still blocking duplicates.
+     */
+    fun validateInvoiceNumberSequence(
+        candidate: String,
+        billType: BillType,
+        existingInvoices: List<Invoice>,
+        profile: BusinessProfile,
+        excludeInvoiceId: String = "",
+    ): InvoiceNumberValidation {
+        val trimmed = candidate.trim()
+        val missingGaps = if (billType == BillType.SALE) {
+            findMissingInvoiceNumbers(existingInvoices, billType, excludeInvoiceId)
+        } else {
+            emptyList()
+        }
+
+        val sameTypeInvoices = existingInvoices.filter {
+            it.id != excludeInvoiceId && it.billType == billType.name
+        }
+        val highestParsed = sameTypeInvoices
+            .mapNotNull { parseInvoiceNumberParts(it.invoiceNumber) }
+            .maxByOrNull { it.number }
+        val highestFormatted = highestParsed?.let {
+            formatIncrementedInvoiceNumber(it.prefix, it.number, it.digitWidth)
+        }
+        val nextSequentialFormatted = if (highestParsed != null) {
+            formatIncrementedInvoiceNumber(highestParsed.prefix, highestParsed.number + 1L, highestParsed.digitWidth)
+        } else {
+            suggestNextInvoiceNumber(
+                existingInvoices = existingInvoices.filter { it.id != excludeInvoiceId },
+                billType = billType,
+                profile = profile,
+            )
+        }
+
+        if (trimmed.isEmpty()) {
+            return InvoiceNumberValidation(
+                isValid = false,
+                errorMessage = "Enter an Invoice Number.",
+                highestExistingFormatted = highestFormatted,
+                expectedNextFormatted = nextSequentialFormatted,
+                missingGapNumbers = missingGaps,
+            )
+        }
+
+        if (isDuplicateInvoiceNumber(trimmed, existingInvoices, excludeInvoiceId)) {
+            return InvoiceNumberValidation(
+                isValid = false,
+                isDuplicate = true,
+                errorMessage = "Invoice #$trimmed already exists. Enter a unique invoice number.",
+                highestExistingFormatted = highestFormatted,
+                expectedNextFormatted = nextSequentialFormatted,
+                missingGapNumbers = missingGaps,
+            )
+        }
+
+        // Strict sequential no-skip enforcement for SALE invoices
+        val originalBeingEdited = if (excludeInvoiceId.isNotBlank()) {
+            existingInvoices.firstOrNull { it.id == excludeInvoiceId }
+        } else {
+            null
+        }
+        val keepingOwnOriginalNumber = originalBeingEdited != null &&
+            originalBeingEdited.invoiceNumber.trim().equals(trimmed, ignoreCase = true)
+
+        if (billType == BillType.SALE && highestParsed != null && !keepingOwnOriginalNumber) {
+            val candidateParsed = parseInvoiceNumberParts(trimmed)
+            if (candidateParsed == null || candidateParsed.number <= 0L) {
+                return InvoiceNumberValidation(
+                    isValid = false,
+                    isSkippedAhead = true,
+                    errorMessage = "Valid numeric invoice number dalein (e.g. #$nextSequentialFormatted).",
+                    highestExistingFormatted = highestFormatted,
+                    expectedNextFormatted = nextSequentialFormatted,
+                    missingGapNumbers = missingGaps,
+                )
+            }
+            val maxAllowed = highestParsed.number + 1L
+            if (candidateParsed.number > maxAllowed) {
+                val gapHint = if (missingGaps.isNotEmpty()) {
+                    " ya chhoota hua #${missingGaps.first()}"
+                } else {
+                    ""
+                }
+                return InvoiceNumberValidation(
+                    isValid = false,
+                    isSkippedAhead = true,
+                    errorMessage = "Invoice number skip nahi kar sakte! Sabse bada bill #$highestFormatted hai — agla valid number #$nextSequentialFormatted$gapHint hi dal sakte hain.",
+                    highestExistingFormatted = highestFormatted,
+                    expectedNextFormatted = nextSequentialFormatted,
+                    missingGapNumbers = missingGaps,
+                )
+            }
+        }
+
+        return InvoiceNumberValidation(
+            isValid = true,
+            highestExistingFormatted = highestFormatted,
+            expectedNextFormatted = nextSequentialFormatted,
+            missingGapNumbers = missingGaps,
+        )
+    }
+
+    /**
+     * Scans saved invoices of the same type to determine the next sequential invoice number
+     * (preserving prefix & zero-padding, e.g., INV-045 -> INV-046, 45 -> 46).
+     * - Never jumps ahead due to a stale `profile.nextInvoiceNumber` when bills already exist.
+     * - For Sale invoices, if a recent gap exists (e.g., 1003 missing between 1001..1005),
+     *   auto-suggests that missing number first so no invoice number stays skipped.
      */
     fun suggestNextInvoiceNumber(
         existingInvoices: List<Invoice>,
@@ -872,18 +1034,31 @@ object IndianGstCalculator {
             emptyList()
         }
 
-        var bestParsed: ParsedInvoiceNumber? = null
-        for (inv in pool) {
-            val parsed = parseInvoiceNumberParts(inv.invoiceNumber) ?: continue
-            if (bestParsed == null || parsed.number > bestParsed.number) {
-                bestParsed = parsed
-            }
-        }
+        val parsedEntries = pool.mapNotNull { parseInvoiceNumberParts(it.invoiceNumber) }
+        val bestParsed = parsedEntries.maxByOrNull { it.number }
 
         val usedKeys = existingInvoices
             .map { it.invoiceNumber.trim().lowercase(Locale.US) }
             .filter { it.isNotEmpty() }
             .toSet()
+
+        // If Sale invoices already exist and there is a recent missing gap, suggest filling the earliest gap first
+        if (billType == BillType.SALE && bestParsed != null && parsedEntries.size >= 2) {
+            val minNum = parsedEntries.minOf { it.number }
+            val maxNum = bestParsed.number
+            val existingNums = parsedEntries.map { it.number }.toSet()
+            val gapWindowStart = maxOf(minNum, maxNum - AUTO_FILL_GAP_WINDOW)
+            var gapCandidate = gapWindowStart
+            while (gapCandidate < maxNum) {
+                if (gapCandidate !in existingNums) {
+                    val formattedGap = formatIncrementedInvoiceNumber(bestParsed.prefix, gapCandidate, bestParsed.digitWidth)
+                    if (formattedGap.trim().lowercase(Locale.US) !in usedKeys) {
+                        return formattedGap
+                    }
+                }
+                gapCandidate++
+            }
+        }
 
         val basePrefix: String
         var candidateNum: Long
@@ -892,12 +1067,8 @@ object IndianGstCalculator {
         if (bestParsed != null) {
             basePrefix = bestParsed.prefix
             digitWidth = bestParsed.digitWidth
-            val fromHighest = bestParsed.number + 1L
-            candidateNum = if (billType == BillType.SALE && profile.nextInvoiceNumber > fromHighest) {
-                profile.nextInvoiceNumber
-            } else {
-                fromHighest
-            }
+            // Strictly maxExisting + 1 so numbers are never skipped by a drifted profile counter
+            candidateNum = bestParsed.number + 1L
         } else {
             basePrefix = if (billType == BillType.PURCHASE && profile.invoicePrefix.isBlank()) {
                 "PUR-"
@@ -920,6 +1091,25 @@ object IndianGstCalculator {
             guard++
         }
         return suggestion
+    }
+
+    /**
+     * Sorts invoices in strict descending order by numeric invoice number (largest on top -> smallest at bottom,
+     * e.g., 1010, 1009, 1008, ..., 1001), with date and creation timestamp as deterministic tie-breakers.
+     */
+    fun sortInvoicesDescendingByNumber(invoices: List<Invoice>): List<Invoice> {
+        if (invoices.size <= 1) return invoices
+        return invoices.sortedWith(
+            compareByDescending<Invoice> { inv ->
+                parseInvoiceNumberParts(inv.invoiceNumber)?.number ?: Long.MIN_VALUE
+            }.thenByDescending { inv ->
+                parseInvoiceDateMillis(inv.invoiceDate) ?: inv.createdAt?.toDate()?.time ?: 0L
+            }.thenByDescending { inv ->
+                inv.invoiceNumber.trim().lowercase(Locale.US)
+            }.thenByDescending { inv ->
+                inv.id
+            },
+        )
     }
 
     fun isDuplicateInvoiceNumber(

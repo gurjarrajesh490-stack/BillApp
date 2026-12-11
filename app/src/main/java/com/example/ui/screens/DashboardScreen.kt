@@ -747,7 +747,8 @@ fun DashboardScreen(
                         }
                     }
                 } else {
-                    items(invoices.take(6), key = { it.id }) { invoice ->
+                    val sortedRecentInvoices = IndianGstCalculator.sortInvoicesDescendingByNumber(invoices).take(6)
+                    items(sortedRecentInvoices, key = { it.id }) { invoice ->
                         InvoiceSummaryCard(
                             invoice = invoice,
                             onClick = { onOpenInvoice(invoice) },

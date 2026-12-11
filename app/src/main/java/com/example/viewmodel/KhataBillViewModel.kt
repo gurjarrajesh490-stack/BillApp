@@ -397,7 +397,11 @@ class KhataBillViewModel(
                     val teamJob = async { repository.fetchTeamMembersOnce(currentUserId) }
 
                     invJob.await()
-                        .onSuccess { _invoicesState.value = UiState.Success(it) }
+                        .onSuccess {
+                            _invoicesState.value = UiState.Success(
+                                IndianGstCalculator.sortInvoicesDescendingByNumber(it),
+                            )
+                        }
                         .onFailure { _invoicesState.value = UiState.Error(it.localizedMessage ?: "Failed to load invoices") }
                     itemJob.await()
                         .onSuccess { _inventoryState.value = UiState.Success(it) }
@@ -529,7 +533,9 @@ class KhataBillViewModel(
 
     private suspend fun refreshInvoicesOnce() {
         repository.fetchInvoicesOnce(currentUserId).onSuccess {
-            _invoicesState.value = UiState.Success(it)
+            _invoicesState.value = UiState.Success(
+                IndianGstCalculator.sortInvoicesDescendingByNumber(it),
+            )
         }
         invalidateReportCache()
     }
@@ -1330,13 +1336,17 @@ class KhataBillViewModel(
     ) {
         if (!ensureActiveMembershipForAction("create or edit bills")) return
         val currentInvoices = (invoicesState.value as? UiState.Success)?.data ?: emptyList()
-        if (IndianGstCalculator.isDuplicateInvoiceNumber(
-                candidate = invoice.invoiceNumber,
-                existingInvoices = currentInvoices,
-                excludeInvoiceId = invoice.id,
-            )
-        ) {
-            _snackbarMessage.value = "Invoice #${invoice.invoiceNumber.trim()} already exists. Use a unique invoice number."
+        val currentProfile = (profileState.value as? UiState.Success)?.data ?: BusinessProfile()
+        val seqCheck = IndianGstCalculator.validateInvoiceNumberSequence(
+            candidate = invoice.invoiceNumber,
+            billType = BillType.fromRaw(invoice.billType),
+            existingInvoices = currentInvoices,
+            profile = currentProfile,
+            excludeInvoiceId = invoice.id,
+        )
+        if (!seqCheck.isValid) {
+            _snackbarMessage.value = seqCheck.errorMessage
+                ?: "Invoice #${invoice.invoiceNumber.trim()} is invalid. Use a sequential invoice number."
             return
         }
 
