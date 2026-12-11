@@ -1846,34 +1846,58 @@ class KhataBillViewModel(
             _snackbarMessage.value = "Select at least one bill to import"
             return
         }
+
+        // Strict duplicate invoice number guard (blocks duplicates against saved bills AND inside the batch)
+        val existingInvoices = (invoicesState.value as? UiState.Success)?.data ?: emptyList()
+        val seenKeys = existingInvoices
+            .map { it.invoiceNumber.trim().lowercase(Locale.US) }
+            .filter { it.isNotEmpty() }
+            .toMutableSet()
+        val uniqueToImport = mutableListOf<Invoice>()
+        val skippedDuplicates = mutableListOf<String>()
+        for (inv in selectedInvoices) {
+            val invNo = inv.invoiceNumber.trim()
+            val key = invNo.lowercase(Locale.US)
+            if (key.isNotEmpty() && key in seenKeys) {
+                skippedDuplicates.add(invNo)
+            } else {
+                if (key.isNotEmpty()) seenKeys.add(key)
+                uniqueToImport.add(inv.copy(invoiceNumber = invNo))
+            }
+        }
+        if (uniqueToImport.isEmpty()) {
+            _snackbarMessage.value = "Duplicate invoice number not allowed! All ${skippedDuplicates.size} selected bill(s) already exist."
+            return
+        }
+
         viewModelScope.launch {
             _bulkState.update {
                 it.copy(
                     processing = true,
-                    progressMessage = "Importing ${selectedInvoices.size} bills & updating stock...",
+                    progressMessage = "Importing ${uniqueToImport.size} bill(s) & updating stock...",
                     errorMessage = null,
                 )
             }
-            val bulkItemKeys = InventoryItemAutoSyncHelper.keysForInvoiceItems(selectedInvoices)
+            val bulkItemKeys = InventoryItemAutoSyncHelper.keysForInvoiceItems(uniqueToImport)
             val bulkAutoCreatesItems = state.autoUpdateStock && state.autoCreateMissingItems
             if (bulkAutoCreatesItems) {
                 autoSyncedItemKeys.addAll(bulkItemKeys)
             }
             val result = repository.bulkImportInvoices(
                 userId = currentUserId,
-                invoices = selectedInvoices,
+                invoices = uniqueToImport,
                 existingInventory = currentInventoryList(),
                 updateStock = state.autoUpdateStock,
                 autoCreateMissingItems = state.autoCreateMissingItems,
             )
             result.onSuccess { count ->
-                val importedKeys = selectedInvoices.flatMap { inv ->
+                val importedKeys = uniqueToImport.flatMap { inv ->
                     PartyAutoSyncHelper.keysForParty(inv.buyerName, inv.buyerGstin)
                 }.toSet()
                 unDismissAutoPartyKeys(importedKeys)
                 val existingParties = (partiesState.value as? UiState.Success)?.data ?: emptyList()
                 val partiesToUpsert = PartyAutoSyncHelper.computePartiesToUpsertForBatch(
-                    invoices = selectedInvoices,
+                    invoices = uniqueToImport,
                     existingParties = existingParties,
                 )
                 if (partiesToUpsert.isNotEmpty()) {
@@ -1887,7 +1911,7 @@ class KhataBillViewModel(
                 }
                 unDismissAutoItemKeys(bulkItemKeys)
                 val itemsToUpsert = InventoryItemAutoSyncHelper.computeItemUpsertsForBatch(
-                    invoices = selectedInvoices,
+                    invoices = uniqueToImport,
                     existingItems = currentInventoryList(),
                     allowCreateNew = !bulkAutoCreatesItems,
                 )
@@ -1909,10 +1933,16 @@ class KhataBillViewModel(
                         queue = it.queue.filterNot { d -> d.selected },
                     )
                 }
-                _snackbarMessage.value = if (state.autoUpdateStock) {
-                    "Imported $count bill(s) & automatically updated inventory stock!"
+                val skippedCount = skippedDuplicates.size + (uniqueToImport.size - count).coerceAtLeast(0)
+                val dupNote = if (skippedCount > 0) {
+                    " ($skippedCount duplicate invoice# skipped — duplicates not allowed)"
                 } else {
-                    "Imported $count bill(s) successfully!"
+                    ""
+                }
+                _snackbarMessage.value = if (state.autoUpdateStock) {
+                    "Imported $count bill(s) & updated stock!$dupNote"
+                } else {
+                    "Imported $count bill(s) successfully!$dupNote"
                 }
                 onComplete()
             }.onFailure { err ->

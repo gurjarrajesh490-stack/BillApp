@@ -34,16 +34,16 @@ interface BillingDataStore {
 
     // On-demand one-time getDocs & date-bounded queries (cost-optimized: no continuous listeners)
     suspend fun fetchProfileOnce(userId: String): Result<BusinessProfile?>
-    suspend fun fetchInvoicesOnce(userId: String, limit: Long = 250L): Result<List<Invoice>>
+    suspend fun fetchInvoicesOnce(userId: String, limit: Long = 0L): Result<List<Invoice>>
     suspend fun fetchInvoicesInDateRange(userId: String, startMillis: Long, endMillis: Long): Result<List<Invoice>>
     suspend fun fetchInventoryOnce(userId: String): Result<List<InventoryItem>>
     suspend fun fetchPartiesOnce(userId: String): Result<List<Party>>
-    suspend fun fetchStockMovementsOnce(userId: String, limit: Long = 250L): Result<List<StockMovement>>
+    suspend fun fetchStockMovementsOnce(userId: String, limit: Long = 500L): Result<List<StockMovement>>
     suspend fun fetchShippingAddressesOnce(userId: String): Result<List<SavedShippingAddress>>
     suspend fun fetchVehiclesOnce(userId: String): Result<List<SavedVehicle>>
-    suspend fun fetchExpensesOnce(userId: String, limit: Long = 250L): Result<List<Expense>>
+    suspend fun fetchExpensesOnce(userId: String, limit: Long = 0L): Result<List<Expense>>
     suspend fun fetchExpensesInDateRange(userId: String, startMillis: Long, endMillis: Long): Result<List<Expense>>
-    suspend fun fetchPartyPaymentsOnce(userId: String, limit: Long = 250L): Result<List<PartyLedgerPayment>>
+    suspend fun fetchPartyPaymentsOnce(userId: String, limit: Long = 0L): Result<List<PartyLedgerPayment>>
     suspend fun fetchPartyPaymentsInDateRange(userId: String, startMillis: Long, endMillis: Long): Result<List<PartyLedgerPayment>>
     suspend fun fetchSubscriptionConfigOnce(): Result<SubscriptionPlanConfig>
     suspend fun fetchAppSubscriptionSettingsOnce(): Result<AppSubscriptionSettings>

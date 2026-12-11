@@ -105,7 +105,9 @@ import com.example.util.MonthlyReportCalculator
 
 private data class DashboardMetrics(
     val totalSales: Double,
+    val totalInvoiceCount: Int,
     val saleInvoiceCount: Int,
+    val purchaseInvoiceCount: Int,
     val totalPurchases: Double,
     val unpaidReceivable: Double,
     val totalSalesGst: Double,
@@ -171,7 +173,9 @@ fun DashboardScreen(
 
         DashboardMetrics(
             totalSales = saleBills.sumOf { it.grandTotal },
+            totalInvoiceCount = invoices.size,
             saleInvoiceCount = saleBills.size,
+            purchaseInvoiceCount = purchaseBills.size,
             totalPurchases = purchaseBills.sumOf { it.grandTotal },
             unpaidReceivable = saleBills
                 .filter { it.paymentStatus != PaymentStatus.PAID.name }
@@ -754,6 +758,26 @@ fun DashboardScreen(
                             onClick = { onOpenInvoice(invoice) },
                         )
                     }
+                    if (invoices.size > 6) {
+                        item {
+                            OutlinedButton(
+                                onClick = onOpenAllBills,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("dashboard_view_all_remaining_bills"),
+                            ) {
+                                Text("View All ${invoices.size} Bills")
+                                Spacer(Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // Single clean Plans option at bottom of Dashboard
@@ -919,9 +943,14 @@ private fun TotalSalesSummaryCard(
                     Surface(
                         color = Color.White.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.testTag("dashboard_total_bills_badge"),
                     ) {
                         Text(
-                            text = "${metrics.saleInvoiceCount} Sale Bills",
+                            text = if (metrics.purchaseInvoiceCount > 0) {
+                                "${metrics.totalInvoiceCount} Total Bills (${metrics.saleInvoiceCount} Sale)"
+                            } else {
+                                "${metrics.totalInvoiceCount} Total Bills"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),

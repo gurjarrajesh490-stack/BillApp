@@ -304,7 +304,17 @@ function mergeBackupIntoState(raw, replaceAll = false) {
   }
   if (Array.isArray(raw.parties)) base.parties = raw.parties;
   if (Array.isArray(raw.inventory)) base.inventory = raw.inventory;
-  if (Array.isArray(raw.invoices)) base.invoices = sortInvoicesDesc(raw.invoices);
+  if (Array.isArray(raw.invoices)) {
+    const seenNos = new Set();
+    const deduped = [];
+    for (const inv of raw.invoices) {
+      const key = String(inv?.invoiceNumber || '').trim().toLowerCase();
+      if (key && seenNos.has(key)) continue;
+      if (key) seenNos.add(key);
+      deduped.push(inv);
+    }
+    base.invoices = sortInvoicesDesc(deduped);
+  }
   if (Array.isArray(raw.expenses)) base.expenses = raw.expenses;
   if (Array.isArray(raw.partyPayments)) base.partyPayments = raw.partyPayments;
   if (raw.security && typeof raw.security === 'object') {
@@ -727,7 +737,7 @@ function renderDashboard(root) {
       <div class="kpi-card">
         <div class="kpi-label">Total Sales (Incl. GST)</div>
         <div class="kpi-val text-blue">${fmtInr(report.grossSalesWithTax)}</div>
-        <div class="kpi-sub">${report.sales.length} sale invoice(s)</div>
+        <div class="kpi-sub">${appState.invoices.length} total bill(s) (${report.sales.length} sale)</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Pending Udhaar (To Collect)</div>

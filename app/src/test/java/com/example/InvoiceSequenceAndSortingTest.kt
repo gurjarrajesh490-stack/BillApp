@@ -121,4 +121,20 @@ class InvoiceSequenceAndSortingTest {
             sorted.map { it.invoiceNumber },
         )
     }
+
+    @Test
+    fun unlimitedBills_over250_allPreservedSortedAndDuplicateDetected() {
+        val manyBills = (1..320).map { idx ->
+            sale("id_$idx", (1000 + idx).toString())
+        }.shuffled()
+        val sorted = IndianGstCalculator.sortInvoicesDescendingByNumber(manyBills)
+        assertEquals(320, sorted.size)
+        assertEquals("1320", sorted.first().invoiceNumber)
+        assertEquals("1001", sorted.last().invoiceNumber)
+        // Oldest bill #1001 (beyond 250) must still be caught as duplicate!
+        assertTrue(IndianGstCalculator.isDuplicateInvoiceNumber("1001", sorted))
+        // Next sequential is 1321; skipping to 1322 is blocked
+        assertEquals("1321", IndianGstCalculator.suggestNextInvoiceNumber(sorted, BillType.SALE, BusinessProfile()))
+        assertFalse(IndianGstCalculator.validateInvoiceNumberSequence("1322", BillType.SALE, sorted, BusinessProfile()).isValid)
+    }
 }

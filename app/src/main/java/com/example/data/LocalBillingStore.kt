@@ -106,7 +106,9 @@ class LocalBillingStore(context: Context) : BillingDataStore {
     override suspend fun fetchProfileOnce(userId: String): Result<BusinessProfile?> = Result.success(_profile.value)
 
     override suspend fun fetchInvoicesOnce(userId: String, limit: Long): Result<List<Invoice>> =
-        Result.success(_invoices.value.take(limit.toInt().coerceAtLeast(1)))
+        Result.success(
+            if (limit > 0L) _invoices.value.take(limit.toInt()) else _invoices.value,
+        )
 
     override suspend fun fetchInvoicesInDateRange(
         userId: String,
@@ -137,7 +139,9 @@ class LocalBillingStore(context: Context) : BillingDataStore {
         Result.success(_vehicles.value)
 
     override suspend fun fetchExpensesOnce(userId: String, limit: Long): Result<List<Expense>> =
-        Result.success(_expenses.value.take(limit.toInt().coerceAtLeast(1)))
+        Result.success(
+            if (limit > 0L) _expenses.value.take(limit.toInt()) else _expenses.value,
+        )
 
     override suspend fun fetchExpensesInDateRange(
         userId: String,
@@ -153,7 +157,9 @@ class LocalBillingStore(context: Context) : BillingDataStore {
     )
 
     override suspend fun fetchPartyPaymentsOnce(userId: String, limit: Long): Result<List<PartyLedgerPayment>> =
-        Result.success(_partyPayments.value.take(limit.toInt().coerceAtLeast(1)))
+        Result.success(
+            if (limit > 0L) _partyPayments.value.take(limit.toInt()) else _partyPayments.value,
+        )
 
     override suspend fun fetchPartyPaymentsInDateRange(
         userId: String,
@@ -961,10 +967,18 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                     )
                 }
                 val calculated = IndianGstCalculator.recalculateInvoice(preparedInput, enableRoundOff = true)
-                require(calculated.invoiceNumber.isNotBlank()) { "Invoice number is required." }
+                val normalizedInvNo = calculated.invoiceNumber.trim()
+                require(normalizedInvNo.isNotBlank()) { "Invoice number is required." }
                 require(calculated.buyerName.isNotBlank()) { "Buyer / Party name is required." }
 
                 val invoiceList = _invoices.value.toMutableList()
+                val hasDuplicate = invoiceList.any { existing ->
+                    existing.id != calculated.id &&
+                        existing.invoiceNumber.trim().equals(normalizedInvNo, ignoreCase = true)
+                }
+                if (hasDuplicate) {
+                    throw IllegalStateException("Duplicate invoice #$normalizedInvNo is not allowed. Use a unique invoice number.")
+                }
                 val existingInvoice = if (isEdit) invoiceList.firstOrNull { it.id == calculated.id } else null
 
                 if (existingInvoice != null) {
@@ -1038,16 +1052,24 @@ class LocalBillingStore(context: Context) : BillingDataStore {
         mutex.withLock {
             runCatching {
                 val invoiceList = _invoices.value.toMutableList()
+                val usedInvoiceKeys = invoiceList
+                    .map { it.invoiceNumber.trim().lowercase(Locale.US) }
+                    .filter { it.isNotEmpty() }
+                    .toMutableSet()
                 var count = 0
                 for (raw in invoices) {
                     val calculated = IndianGstCalculator.recalculateInvoice(raw, enableRoundOff = true)
-                    if (calculated.buyerName.isBlank() || calculated.invoiceNumber.isBlank()) continue
+                    val invNoTrimmed = calculated.invoiceNumber.trim()
+                    if (calculated.buyerName.isBlank() || invNoTrimmed.isBlank()) continue
+                    val invKey = invNoTrimmed.lowercase(Locale.US)
+                    if (invKey in usedInvoiceKeys) continue
+                    usedInvoiceKeys.add(invKey)
                     val docId = newId()
                     val resolvedItems = if (updateStock) {
                         applyInvoiceStockDeltaInternal(
                             userId = userId,
                             invoiceId = docId,
-                            invoiceNo = calculated.invoiceNumber,
+                            invoiceNo = invNoTrimmed,
                             partyName = calculated.buyerName,
                             items = calculated.items,
                             billType = BillType.fromRaw(calculated.billType),
@@ -1064,6 +1086,7 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                         calculated.copy(
                             id = docId,
                             userId = userId,
+                            invoiceNumber = invNoTrimmed,
                             items = resolvedItems,
                             stockUpdated = updateStock,
                             createdAt = now,
@@ -1147,9 +1170,10 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                         sellerState = sellerStateForRestore,
                         parties = _parties.value,
                     )
-                    val key = "${inv.invoiceNumber.trim().lowercase(Locale.US)}|${inv.billType}|${inv.buyerName.trim().lowercase(Locale.US)}"
+                    val key = inv.invoiceNumber.trim().lowercase(Locale.US)
+                    if (key.isEmpty()) continue
                     val idx = invoiceList.indexOfFirst {
-                        "${it.invoiceNumber.trim().lowercase(Locale.US)}|${it.billType}|${it.buyerName.trim().lowercase(Locale.US)}" == key
+                        it.invoiceNumber.trim().lowercase(Locale.US) == key
                     }
                     val id = if (idx >= 0) invoiceList[idx].id else newId()
                     val merged = inv.copy(

@@ -510,12 +510,20 @@ class KhataBillRepository(
         val path = "users/$userId/invoices"
         return try {
             val uid = requireUserId(userId)
-            val snap = invoicesCol(uid)
-                .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(limit.coerceIn(1L, 500L))
-                .get()
-                .await()
-            Result.success(snap.documents.mapNotNull { parseInvoiceSnapshot(it) })
+            val snap = if (limit > 0L) {
+                invoicesCol(uid)
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+                    .limit(limit)
+                    .get()
+                    .await()
+            } else {
+                // Fetch ALL invoices (unlimited) including any docs without createdAt, then sort descending by invoice number
+                invoicesCol(uid)
+                    .get()
+                    .await()
+            }
+            val list = snap.documents.mapNotNull { parseInvoiceSnapshot(it) }
+            Result.success(IndianGstCalculator.sortInvoicesDescendingByNumber(list))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -638,11 +646,18 @@ class KhataBillRepository(
         val path = "users/$userId/expenses"
         return try {
             val uid = requireUserId(userId)
-            val snap = expensesCol(uid)
-                .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(limit.coerceIn(1L, 500L))
-                .get()
-                .await()
+            val snap = if (limit > 0L) {
+                expensesCol(uid)
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+                    .limit(limit)
+                    .get()
+                    .await()
+            } else {
+                expensesCol(uid)
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+                    .get()
+                    .await()
+            }
             val list = snap.documents.mapNotNull { doc ->
                 doc.toObject(Expense::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             }
@@ -687,11 +702,18 @@ class KhataBillRepository(
         val path = "users/$userId/party_payments"
         return try {
             val uid = requireUserId(userId)
-            val snap = partyPaymentsCol(uid)
-                .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(limit.coerceIn(1L, 500L))
-                .get()
-                .await()
+            val snap = if (limit > 0L) {
+                partyPaymentsCol(uid)
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+                    .limit(limit)
+                    .get()
+                    .await()
+            } else {
+                partyPaymentsCol(uid)
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+                    .get()
+                    .await()
+            }
             val list = snap.documents.mapNotNull { doc ->
                 doc.toObject(PartyLedgerPayment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             }
@@ -2243,8 +2265,24 @@ class KhataBillRepository(
                 )
             }
             val calculated = IndianGstCalculator.recalculateInvoice(preparedInput, enableRoundOff = true)
-            require(calculated.invoiceNumber.isNotBlank()) { "Invoice number is required." }
+            val normalizedInvNo = calculated.invoiceNumber.trim()
+            require(normalizedInvNo.isNotBlank()) { "Invoice number is required." }
             require(calculated.buyerName.isNotBlank()) { "Buyer / Party name is required." }
+
+            // Strict server-side duplicate invoice number guard (blocks duplicates even across devices)
+            val duplicateQuerySnap = runCatching {
+                invoicesCol(uid)
+                    .whereEqualTo("invoiceNumber", normalizedInvNo)
+                    .get()
+                    .await()
+            }.getOrNull()
+            val hasCloudDuplicate = duplicateQuerySnap?.documents?.any { doc ->
+                doc.id != calculated.id &&
+                    doc.getString("invoiceNumber")?.trim().equals(normalizedInvNo, ignoreCase = true)
+            } == true
+            if (hasCloudDuplicate) {
+                throw IllegalStateException("Duplicate invoice #$normalizedInvNo is not allowed. Use a unique invoice number.")
+            }
 
             val existingInvoice: Invoice? = if (isEdit) {
                 val snap = invoicesCol(uid).document(calculated.id).get().await()
@@ -2343,18 +2381,29 @@ class KhataBillRepository(
         return try {
             val uid = requireUserId(userId)
             val invCache = existingInventory.associateBy { it.id }.toMutableMap()
+            // Load ALL existing invoice numbers from Firestore so bulk upload NEVER inserts duplicates
+            val existingInvoiceNumbers = runCatching {
+                invoicesCol(uid).get().await().documents
+                    .mapNotNull { it.getString("invoiceNumber")?.trim()?.lowercase(Locale.US) }
+                    .filter { it.isNotEmpty() }
+                    .toMutableSet()
+            }.getOrElse { mutableSetOf() }
             var importedCount = 0
 
             for (raw in invoices) {
                 val calculated = IndianGstCalculator.recalculateInvoice(raw, enableRoundOff = true)
-                if (calculated.buyerName.isBlank() || calculated.invoiceNumber.isBlank()) continue
+                val invNoTrimmed = calculated.invoiceNumber.trim()
+                if (calculated.buyerName.isBlank() || invNoTrimmed.isBlank()) continue
+                val invKey = invNoTrimmed.lowercase(Locale.US)
+                if (invKey in existingInvoiceNumbers) continue
+                existingInvoiceNumbers.add(invKey)
 
                 val docRef = invoicesCol(uid).document()
                 val resolvedItems = if (updateStock) {
                     applyInvoiceStockDelta(
                         uid = uid,
                         invoiceId = docRef.id,
-                        invoiceNo = calculated.invoiceNumber,
+                        invoiceNo = invNoTrimmed,
                         partyName = calculated.buyerName,
                         items = calculated.items,
                         billType = BillType.fromRaw(calculated.billType),
@@ -2370,6 +2419,7 @@ class KhataBillRepository(
                 val finalInv = calculated.copy(
                     id = docRef.id,
                     userId = uid,
+                    invoiceNumber = invNoTrimmed,
                     items = resolvedItems,
                     stockUpdated = updateStock,
                 )
@@ -2448,9 +2498,10 @@ class KhataBillRepository(
             val sellerGstinForRestore = bundle.businessProfile?.gstin?.takeIf { it.isNotBlank() }
                 ?: existingProfile?.gstin.orEmpty()
             val allPartiesForRestore = existingPartyByKey.values.toList()
-            val existingBillByKey = existingInvoices.associateBy {
-                "${it.invoiceNumber.trim().lowercase(Locale.US)}|${it.billType}|${it.buyerName.trim().lowercase(Locale.US)}"
-            }.toMutableMap()
+            val existingBillByKey = existingInvoices
+                .filter { it.invoiceNumber.trim().isNotEmpty() }
+                .associateBy { it.invoiceNumber.trim().lowercase(Locale.US) }
+                .toMutableMap()
             var restoredInvoicesCount = 0
             for (rawInv in bundle.invoices) {
                 val inv = IndianGstCalculator.normalizeInvoice(
@@ -2459,7 +2510,8 @@ class KhataBillRepository(
                     parties = allPartiesForRestore,
                     sellerGstin = sellerGstinForRestore,
                 )
-                val key = "${inv.invoiceNumber.trim().lowercase(Locale.US)}|${inv.billType}|${inv.buyerName.trim().lowercase(Locale.US)}"
+                val key = inv.invoiceNumber.trim().lowercase(Locale.US)
+                if (key.isEmpty()) continue
                 val matched = existingBillByKey[key]
                 if (matched != null) {
                     val docRef = invoicesCol(uid).document(matched.id)
