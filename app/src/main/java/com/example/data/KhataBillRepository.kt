@@ -8,15 +8,20 @@ import com.example.model.AccountMode
 import com.example.model.AppSubscriptionSettings
 import com.example.model.BillType
 import com.example.model.BusinessProfile
+import com.example.model.Expense
+import com.example.model.ExpenseCategory
+import com.example.model.ExpensePaymentMode
 import com.example.model.IndianMobileHelper
 import com.example.model.InventoryItem
 import com.example.model.Invoice
 import com.example.model.InvoiceLineItem
 import com.example.model.InvoiceSource
 import com.example.model.InvoiceTemplate
+import com.example.model.LedgerDirection
 import com.example.model.OFFER_MODE_OFFER
 import com.example.model.OFFER_MODE_STANDARD
 import com.example.model.Party
+import com.example.model.PartyLedgerPayment
 import com.example.model.PartyType
 import com.example.model.PaymentStatus
 import com.example.model.RegisteredUserEntry
@@ -38,6 +43,7 @@ import com.example.util.IndianGstCalculator
 import com.example.util.RestoreSummary
 import com.example.util.SubscriptionCalculator
 import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -53,6 +59,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import java.util.Date
 import java.util.Locale
 
 class KhataBillRepository(
@@ -94,6 +101,8 @@ class KhataBillRepository(
     private fun movementsCol(uid: String) = userDoc(uid).collection("stock_movements")
     private fun shippingAddressesCol(uid: String) = userDoc(uid).collection("shipping_addresses")
     private fun vehiclesCol(uid: String) = userDoc(uid).collection("vehicles")
+    private fun expensesCol(uid: String) = userDoc(uid).collection("expenses")
+    private fun partyPaymentsCol(uid: String) = userDoc(uid).collection("party_payments")
     private fun teamMembersCol(uid: String) = userDoc(uid).collection("team_members")
     private fun subscriptionConfigDoc() = db.collection("app_settings").document("subscription_config")
     private fun appSubscriptionSettingsDoc() = db.collection("app_config").document("subscription_settings")
@@ -438,6 +447,393 @@ class KhataBillRepository(
         )
     }
 
+    override fun observeExpenses(userId: String): Flow<List<Expense>> = flow {
+        val uid = requireUserId(userId)
+        val path = "users/$uid/expenses"
+        emitAll(
+            expensesCol(uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        doc.toObject(Expense::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }
+                }
+                .catch { error ->
+                    logStreamError(error, OperationType.LIST, path, uid)
+                    throw error
+                },
+        )
+    }
+
+    override fun observePartyPayments(userId: String): Flow<List<PartyLedgerPayment>> = flow {
+        val uid = requireUserId(userId)
+        val path = "users/$uid/party_payments"
+        emitAll(
+            partyPaymentsCol(uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        doc.toObject(PartyLedgerPayment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }
+                }
+                .catch { error ->
+                    logStreamError(error, OperationType.LIST, path, uid)
+                    throw error
+                },
+        )
+    }
+
+    // --- COST-OPTIMIZED ONE-TIME getDocs & DATE-BOUNDED QUERIES (NO CONTINUOUS LISTENERS) ---
+
+    override suspend fun fetchProfileOnce(userId: String): Result<BusinessProfile?> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireUserId(userId)
+            val snap = userDoc(uid).get().await()
+            val profile = if (snap.exists()) {
+                snap.toObject(BusinessProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            } else {
+                null
+            }
+            Result.success(profile)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun fetchInvoicesOnce(userId: String, limit: Long): Result<List<Invoice>> {
+        val path = "users/$userId/invoices"
+        return try {
+            val uid = requireUserId(userId)
+            val snap = invoicesCol(uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(limit.coerceIn(1L, 500L))
+                .get()
+                .await()
+            Result.success(snap.documents.mapNotNull { parseInvoiceSnapshot(it) })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun fetchInvoicesInDateRange(
+        userId: String,
+        startMillis: Long,
+        endMillis: Long,
+    ): Result<List<Invoice>> {
+        val path = "users/$userId/invoices"
+        return try {
+            val uid = requireUserId(userId)
+            val startTs = Timestamp(Date(startMillis.coerceAtLeast(0L)))
+            val endTs = Timestamp(Date(endMillis.coerceAtLeast(startMillis)))
+            val snap = invoicesCol(uid)
+                .whereGreaterThanOrEqualTo("createdAt", startTs)
+                .whereLessThanOrEqualTo("createdAt", endTs)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .get()
+                .await()
+            Result.success(snap.documents.mapNotNull { parseInvoiceSnapshot(it) })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun fetchInventoryOnce(userId: String): Result<List<InventoryItem>> {
+        val path = "users/$userId/inventory"
+        return try {
+            val uid = requireUserId(userId)
+            val snap = inventoryCol(uid)
+                .orderBy("name", Query.Direction.ASCENDING)
+                .get()
+                .await()
+            Result.success(snap.toObjects(InventoryItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun fetchPartiesOnce(userId: String): Result<List<Party>> {
+        val path = "users/$userId/parties"
+        return try {
+            val uid = requireUserId(userId)
+            val snap = partiesCol(uid)
+                .orderBy("name", Query.Direction.ASCENDING)
+                .get()
+                .await()
+            Result.success(snap.toObjects(Party::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun fetchStockMovementsOnce(userId: String, limit: Long): Result<List<StockMovement>> {
+        val path = "users/$userId/stock_movements"
+        return try {
+            val uid = requireUserId(userId)
+            val snap = movementsCol(uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(limit.coerceIn(1L, 500L))
+                .get()
+                .await()
+            Result.success(snap.toObjects(StockMovement::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun fetchShippingAddressesOnce(userId: String): Result<List<SavedShippingAddress>> {
+        val path = "users/$userId/shipping_addresses"
+        return try {
+            val uid = requireUserId(userId)
+            val snap = shippingAddressesCol(uid).get().await()
+            val list = snap.toObjects(SavedShippingAddress::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedBy { it.name.ifBlank { it.address }.lowercase(Locale.US) }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun fetchVehiclesOnce(userId: String): Result<List<SavedVehicle>> {
+        val path = "users/$userId/vehicles"
+        return try {
+            val uid = requireUserId(userId)
+            val snap = vehiclesCol(uid)
+                .orderBy("vehicleNumber", Query.Direction.ASCENDING)
+                .get()
+                .await()
+            Result.success(snap.toObjects(SavedVehicle::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun fetchExpensesOnce(userId: String, limit: Long): Result<List<Expense>> {
+        val path = "users/$userId/expenses"
+        return try {
+            val uid = requireUserId(userId)
+            val snap = expensesCol(uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(limit.coerceIn(1L, 500L))
+                .get()
+                .await()
+            val list = snap.documents.mapNotNull { doc ->
+                doc.toObject(Expense::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun fetchExpensesInDateRange(
+        userId: String,
+        startMillis: Long,
+        endMillis: Long,
+    ): Result<List<Expense>> {
+        val path = "users/$userId/expenses"
+        return try {
+            val uid = requireUserId(userId)
+            val startTs = Timestamp(Date(startMillis.coerceAtLeast(0L)))
+            val endTs = Timestamp(Date(endMillis.coerceAtLeast(startMillis)))
+            val snap = expensesCol(uid)
+                .whereGreaterThanOrEqualTo("createdAt", startTs)
+                .whereLessThanOrEqualTo("createdAt", endTs)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .get()
+                .await()
+            val list = snap.documents.mapNotNull { doc ->
+                doc.toObject(Expense::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun fetchPartyPaymentsOnce(userId: String, limit: Long): Result<List<PartyLedgerPayment>> {
+        val path = "users/$userId/party_payments"
+        return try {
+            val uid = requireUserId(userId)
+            val snap = partyPaymentsCol(uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(limit.coerceIn(1L, 500L))
+                .get()
+                .await()
+            val list = snap.documents.mapNotNull { doc ->
+                doc.toObject(PartyLedgerPayment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun fetchPartyPaymentsInDateRange(
+        userId: String,
+        startMillis: Long,
+        endMillis: Long,
+    ): Result<List<PartyLedgerPayment>> {
+        val path = "users/$userId/party_payments"
+        return try {
+            val uid = requireUserId(userId)
+            val startTs = Timestamp(Date(startMillis.coerceAtLeast(0L)))
+            val endTs = Timestamp(Date(endMillis.coerceAtLeast(startMillis)))
+            val snap = partyPaymentsCol(uid)
+                .whereGreaterThanOrEqualTo("createdAt", startTs)
+                .whereLessThanOrEqualTo("createdAt", endTs)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .get()
+                .await()
+            val list = snap.documents.mapNotNull { doc ->
+                doc.toObject(PartyLedgerPayment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun fetchSubscriptionConfigOnce(): Result<SubscriptionPlanConfig> {
+        val path = "app_settings/subscription_config"
+        return try {
+            requireAuthenticatedUid()
+            val snap = subscriptionConfigDoc().get().await()
+            val cfg = if (snap.exists()) {
+                snap.toObject(SubscriptionPlanConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?: SubscriptionPlanConfig()
+            } else {
+                SubscriptionPlanConfig()
+            }
+            Result.success(cfg)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun fetchAppSubscriptionSettingsOnce(): Result<AppSubscriptionSettings> {
+        val path = "app_config/subscription_settings"
+        return try {
+            requireAuthenticatedUid()
+            val snap = appSubscriptionSettingsDoc().get().await()
+            val parsed = if (snap.exists()) {
+                val data = snap.data ?: emptyMap<String, Any>()
+                val rawMap = data["planOfferModes"] as? Map<*, *>
+                val planModes = rawMap?.entries
+                    ?.mapNotNull { (k, v) ->
+                        val key = k as? String ?: return@mapNotNull null
+                        val mode = (v as? String)?.trim()?.lowercase(Locale.US) ?: OFFER_MODE_STANDARD
+                        key to if (mode == OFFER_MODE_OFFER) OFFER_MODE_OFFER else OFFER_MODE_STANDARD
+                    }
+                    ?.toMap()
+                    ?: emptyMap()
+                AppSubscriptionSettings(
+                    offerBannerEnabled = data["offerBannerEnabled"] as? Boolean ?: false,
+                    offerTitle = data["offerTitle"] as? String ?: "",
+                    discountBadgeText = data["discountBadgeText"] as? String ?: "",
+                    offerExpiryDate = data["offerExpiryDate"] as? String ?: "",
+                    activeOfferMode = (data["activeOfferMode"] as? String)?.trim()?.lowercase(Locale.US)
+                        ?.takeIf { it == OFFER_MODE_OFFER } ?: OFFER_MODE_STANDARD,
+                    activeOfferId = (data["activeOfferId"] as? String)?.trim()?.ifBlank { "offer" } ?: "offer",
+                    planOfferModes = planModes,
+                    tier1Enabled = data["tier1Enabled"] as? Boolean ?: true,
+                    tier2Enabled = data["tier2Enabled"] as? Boolean ?: true,
+                    tier3Enabled = data["tier3Enabled"] as? Boolean ?: true,
+                    tier4Enabled = data["tier4Enabled"] as? Boolean ?: true,
+                    tier5Enabled = data["tier5Enabled"] as? Boolean ?: true,
+                    updatedAt = snap.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE),
+                )
+            } else {
+                AppSubscriptionSettings()
+            }
+            Result.success(parsed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun fetchTeamMembersOnce(userId: String): Result<List<TeamMember>> {
+        val path = "users/$userId/team_members"
+        return try {
+            val uid = requireUserId(userId)
+            val snap = teamMembersCol(uid)
+                .orderBy("createdAt", Query.Direction.ASCENDING)
+                .get()
+                .await()
+            Result.success(snap.toObjects(TeamMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun fetchSharedWorkspacesOnce(memberEmail: String): Result<List<WorkspaceLink>> {
+        val clean = memberEmail.trim().lowercase(Locale.US)
+        if (clean.isBlank()) return Result.success(emptyList())
+        val path = "workspace_links"
+        return try {
+            requireAuthenticatedUid()
+            val snap = workspaceLinksCol()
+                .whereEqualTo("memberEmail", clean)
+                .get()
+                .await()
+            val links = snap.toObjects(WorkspaceLink::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .filter { it.active }
+            Result.success(links)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
     // --- BUSINESS PROFILE ---
 
     override suspend fun saveProfile(userId: String, profile: BusinessProfile): Result<Unit> {
@@ -476,8 +872,9 @@ class KhataBillRepository(
                     "signatoryName" to profile.signatoryName.trim().ifBlank { "Authorised Signatory" }.take(100),
                     "invoicePrefix" to profile.invoicePrefix.trim().take(20),
                     "nextInvoiceNumber" to nextNo,
-                    "logoBase64" to profile.logoBase64.take(150000),
-                    "signatureBase64" to profile.signatureBase64.take(150000),
+                    // Cost Optimization: Keep base64 logo/signature strictly on-device, never store base64 blobs in Firestore
+                    "logoBase64" to "",
+                    "signatureBase64" to "",
                     "invoiceTemplate" to InvoiceTemplate.fromRaw(profile.invoiceTemplate).name,
                     "accountMode" to AccountMode.fromRaw(profile.accountMode).name,
                     "phonePeUpiId" to profile.phonePeUpiId.trim().take(100),
@@ -512,8 +909,9 @@ class KhataBillRepository(
                     "signatoryName" to profile.signatoryName.trim().ifBlank { "Authorised Signatory" }.take(100),
                     "invoicePrefix" to profile.invoicePrefix.trim().take(20),
                     "nextInvoiceNumber" to nextNo,
-                    "logoBase64" to profile.logoBase64.take(150000),
-                    "signatureBase64" to profile.signatureBase64.take(150000),
+                    // Cost Optimization: Keep base64 logo/signature strictly on-device, never store base64 blobs in Firestore
+                    "logoBase64" to "",
+                    "signatureBase64" to "",
                     "invoiceTemplate" to InvoiceTemplate.fromRaw(profile.invoiceTemplate).name,
                     "accountMode" to AccountMode.fromRaw(profile.accountMode).name,
                     "subscriptionStatus" to SubscriptionStatus.TRIAL.name,
@@ -1466,6 +1864,77 @@ class KhataBillRepository(
         }
     }
 
+    override suspend fun saveInventoryItemsBatch(
+        userId: String,
+        items: List<InventoryItem>,
+    ): Result<Int> {
+        val path = "users/$userId/inventory"
+        return try {
+            val uid = requireUserId(userId)
+            val validItems = items.filter { it.name.trim().isNotEmpty() }
+            if (validItems.isEmpty()) return Result.success(0)
+
+            var written = 0
+            validItems.chunked(200).forEach { chunk ->
+                val batch = db.batch()
+                for (item in chunk) {
+                    val name = item.name.trim().take(150)
+                    val unit = item.unit.trim().uppercase(Locale.US).ifBlank { "PCS" }.take(20)
+                    val stock = IndianGstCalculator.round3(item.currentStock.coerceIn(-999999999.0, 999999999.0))
+                    val minAlert = IndianGstCalculator.round3(item.minStockAlert.coerceIn(0.0, 999999999.0))
+                    val saleRate = IndianGstCalculator.round2(item.saleRate.coerceIn(0.0, 999999999.0))
+                    val purchaseRate = IndianGstCalculator.round2(item.purchaseRate.coerceIn(0.0, 999999999.0))
+                    val gstRate = IndianGstCalculator.round2(item.gstRate.coerceIn(0.0, 100.0))
+
+                    if (item.id.isBlank()) {
+                        val docRef = inventoryCol(uid).document()
+                        batch.set(
+                            docRef,
+                            mapOf(
+                                "userId" to uid,
+                                "name" to name,
+                                "hsnSac" to item.hsnSac.trim().take(20),
+                                "unit" to unit,
+                                "currentStock" to stock,
+                                "minStockAlert" to minAlert,
+                                "saleRate" to saleRate,
+                                "purchaseRate" to purchaseRate,
+                                "gstRate" to gstRate,
+                                "category" to item.category.trim().take(80),
+                                "description" to item.description.trim().take(300),
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                    } else {
+                        val docRef = inventoryCol(uid).document(item.id)
+                        // Metadata enrichment only: omit currentStock/minStockAlert so live stock is never overwritten
+                        batch.update(
+                            docRef,
+                            mapOf(
+                                "name" to name,
+                                "hsnSac" to item.hsnSac.trim().take(20),
+                                "unit" to unit,
+                                "saleRate" to saleRate,
+                                "purchaseRate" to purchaseRate,
+                                "gstRate" to gstRate,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                    }
+                    written++
+                }
+                batch.commit().await()
+            }
+            Result.success(written)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     override suspend fun adjustStockManually(
         userId: String,
         item: InventoryItem,
@@ -1522,6 +1991,220 @@ class KhataBillRepository(
                 chunk.forEach { ref -> batch.delete(ref) }
                 batch.commit().await()
             }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun quickStockIn(
+        userId: String,
+        item: InventoryItem,
+        addQty: Double,
+        purchaseCost: Double?,
+        supplierOrNote: String,
+    ): Result<Unit> {
+        val path = "users/$userId/inventory/${item.id}"
+        return try {
+            val uid = requireUserId(userId)
+            require(item.id.isNotBlank())
+            require(addQty > 0.0) { "Stock-in quantity must be greater than zero." }
+            val safeQty = IndianGstCalculator.round3(addQty.coerceIn(0.001, 999999999.0))
+            val newBalance = IndianGstCalculator.round3(item.currentStock + safeQty)
+            val updates = mutableMapOf<String, Any>(
+                "currentStock" to newBalance,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (purchaseCost != null && purchaseCost >= 0.0 && purchaseCost.isFinite()) {
+                updates["purchaseRate"] = IndianGstCalculator.round2(purchaseCost.coerceIn(0.0, 999999999.0))
+            }
+            inventoryCol(uid).document(item.id).update(updates).await()
+            val cleanedNote = buildString {
+                val base = supplierOrNote.trim().ifBlank { "Quick Stock In / Purchase Entry" }
+                append(base)
+                if (purchaseCost != null && purchaseCost > 0.0) {
+                    append(" @ ₹")
+                    append(IndianGstCalculator.formatIndianCurrency(purchaseCost))
+                }
+            }.take(300)
+            recordStockMovement(
+                uid = uid,
+                itemId = item.id,
+                itemName = item.name,
+                hsnSac = item.hsnSac,
+                unit = item.unit,
+                movementType = StockMovementType.PURCHASE_IN,
+                quantityDelta = safeQty,
+                balanceAfter = newBalance,
+                note = cleanedNote,
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- OPERATING EXPENSES ---
+
+    override suspend fun saveExpense(userId: String, expense: Expense): Result<Unit> {
+        var path = "users/$userId/expenses"
+        return try {
+            val uid = requireUserId(userId)
+            val title = expense.title.trim().take(150)
+            require(title.isNotBlank()) { "Expense title is required." }
+            val amount = IndianGstCalculator.round2(expense.amount.coerceIn(0.0, 999999999.0))
+            require(amount > 0.0) { "Expense amount must be greater than zero." }
+            val category = ExpenseCategory.fromRaw(expense.category).name
+            val paymentMode = ExpensePaymentMode.fromRaw(expense.paymentMode).name
+            val date = IndianGstCalculator.formatDisplayDate(
+                expense.date.trim().ifBlank { IndianGstCalculator.todayFormatted() },
+            ).take(30)
+            val gstInput = IndianGstCalculator.round2(expense.gstInput.coerceIn(0.0, 999999999.0))
+            val receiptRef = expense.receiptRef.trim().take(200)
+            val notes = expense.notes.trim().take(300)
+
+            val docRef = if (expense.id.isBlank()) {
+                expensesCol(uid).document()
+            } else {
+                expensesCol(uid).document(expense.id)
+            }
+            path = docRef.path
+
+            if (expense.id.isBlank()) {
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "title" to title,
+                        "category" to category,
+                        "amount" to amount,
+                        "paymentMode" to paymentMode,
+                        "date" to date,
+                        "gstInput" to gstInput,
+                        "receiptRef" to receiptRef,
+                        "notes" to notes,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "title" to title,
+                        "category" to category,
+                        "amount" to amount,
+                        "paymentMode" to paymentMode,
+                        "date" to date,
+                        "gstInput" to gstInput,
+                        "receiptRef" to receiptRef,
+                        "notes" to notes,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun deleteExpense(userId: String, expenseId: String): Result<Unit> {
+        val path = "users/$userId/expenses/$expenseId"
+        return try {
+            val uid = requireUserId(userId)
+            require(expenseId.isNotBlank())
+            expensesCol(uid).document(expenseId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- CUSTOMER / SUPPLIER KHATA (LEDGER PAYMENTS) ---
+
+    override suspend fun savePartyPayment(
+        userId: String,
+        payment: PartyLedgerPayment,
+    ): Result<Unit> {
+        var path = "users/$userId/party_payments"
+        return try {
+            val uid = requireUserId(userId)
+            val partyName = payment.partyName.trim().take(150)
+            require(partyName.isNotBlank()) { "Party name is required." }
+            val amount = IndianGstCalculator.round2(payment.amount.coerceIn(0.0, 999999999.0))
+            require(amount >= 0.01) { "Payment amount must be greater than zero." }
+            val direction = LedgerDirection.fromRaw(payment.direction).name
+            val paymentMode = payment.paymentMode.trim().ifBlank { "CASH" }.take(40)
+            val date = IndianGstCalculator.formatDisplayDate(
+                payment.date.trim().ifBlank { IndianGstCalculator.todayFormatted() },
+            ).take(30)
+
+            val docRef = if (payment.id.isBlank()) {
+                partyPaymentsCol(uid).document()
+            } else {
+                partyPaymentsCol(uid).document(payment.id)
+            }
+            path = docRef.path
+
+            if (payment.id.isBlank()) {
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "partyId" to payment.partyId.trim().take(128),
+                        "partyName" to partyName,
+                        "direction" to direction,
+                        "amount" to amount,
+                        "paymentMode" to paymentMode,
+                        "date" to date,
+                        "referenceInvoiceId" to payment.referenceInvoiceId.trim().take(128),
+                        "referenceInvoiceNo" to payment.referenceInvoiceNo.trim().take(50),
+                        "notes" to payment.notes.trim().take(300),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "partyId" to payment.partyId.trim().take(128),
+                        "partyName" to partyName,
+                        "direction" to direction,
+                        "amount" to amount,
+                        "paymentMode" to paymentMode,
+                        "date" to date,
+                        "referenceInvoiceId" to payment.referenceInvoiceId.trim().take(128),
+                        "referenceInvoiceNo" to payment.referenceInvoiceNo.trim().take(50),
+                        "notes" to payment.notes.trim().take(300),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun deletePartyPayment(userId: String, paymentId: String): Result<Unit> {
+        val path = "users/$userId/party_payments/$paymentId"
+        return try {
+            val uid = requireUserId(userId)
+            require(paymentId.isNotBlank())
+            partyPaymentsCol(uid).document(paymentId).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2282,6 +2965,8 @@ class KhataBillRepository(
             movementsCol(uid),
             shippingAddressesCol(uid),
             vehiclesCol(uid),
+            expensesCol(uid),
+            partyPaymentsCol(uid),
             teamMembersCol(uid),
         )
         for (col in subCollections) {

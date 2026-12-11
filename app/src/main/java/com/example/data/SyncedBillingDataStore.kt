@@ -3,9 +3,11 @@ package com.example.data
 import com.example.model.AccountMode
 import com.example.model.AppSubscriptionSettings
 import com.example.model.BusinessProfile
+import com.example.model.Expense
 import com.example.model.InventoryItem
 import com.example.model.Invoice
 import com.example.model.Party
+import com.example.model.PartyLedgerPayment
 import com.example.model.PaymentStatus
 import com.example.model.RegisteredUserEntry
 import com.example.model.SavedShippingAddress
@@ -37,10 +39,20 @@ class SyncedBillingDataStore(
 
     fun hasLocalDataToSync(): Boolean = local.hasAnyLocalData()
 
+    private fun mergeLocalBranding(profile: BusinessProfile?): BusinessProfile? {
+        if (profile == null) return null
+        val (localLogo, localSig) = local.localBrandingMedia()
+        return profile.copy(
+            logoBase64 = profile.logoBase64.ifBlank { localLogo },
+            signatureBase64 = profile.signatureBase64.ifBlank { localSig },
+        )
+    }
+
     override fun observeProfile(userId: String): Flow<BusinessProfile?> =
         cloud.observeProfile(userId).onEach { profile ->
+            val merged = mergeLocalBranding(profile)
             if (!local.hasPendingOfflineWrites()) {
-                local.mirrorProfileFromCloud(userId, profile)
+                local.mirrorProfileFromCloud(userId, merged)
             }
         }
 
@@ -86,6 +98,20 @@ class SyncedBillingDataStore(
             }
         }
 
+    override fun observeExpenses(userId: String): Flow<List<Expense>> =
+        cloud.observeExpenses(userId).onEach { expenses ->
+            if (!local.hasPendingOfflineWrites()) {
+                local.mirrorExpensesFromCloud(userId, expenses)
+            }
+        }
+
+    override fun observePartyPayments(userId: String): Flow<List<PartyLedgerPayment>> =
+        cloud.observePartyPayments(userId).onEach { payments ->
+            if (!local.hasPendingOfflineWrites()) {
+                local.mirrorPartyPaymentsFromCloud(userId, payments)
+            }
+        }
+
     override fun observeSubscriptionConfig(): Flow<SubscriptionPlanConfig> =
         cloud.observeSubscriptionConfig()
 
@@ -104,8 +130,106 @@ class SyncedBillingDataStore(
     override fun observeSubscriptionRequests(userId: String, isAdmin: Boolean): Flow<List<SubscriptionMandateRequest>> =
         cloud.observeSubscriptionRequests(userId, isAdmin)
 
-    override suspend fun saveProfile(userId: String, profile: BusinessProfile): Result<Unit> =
-        cloud.saveProfile(userId, profile)
+    override suspend fun fetchProfileOnce(userId: String): Result<BusinessProfile?> =
+        cloud.fetchProfileOnce(userId).map { profile ->
+            val merged = mergeLocalBranding(profile)
+            if (!local.hasPendingOfflineWrites()) {
+                local.mirrorProfileFromCloud(userId, merged)
+            }
+            merged
+        }
+
+    override suspend fun fetchInvoicesOnce(userId: String, limit: Long): Result<List<Invoice>> =
+        cloud.fetchInvoicesOnce(userId, limit).onSuccess { list ->
+            if (!local.hasPendingOfflineWrites()) {
+                local.mirrorInvoicesFromCloud(userId, list)
+            }
+        }
+
+    override suspend fun fetchInvoicesInDateRange(
+        userId: String,
+        startMillis: Long,
+        endMillis: Long,
+    ): Result<List<Invoice>> = cloud.fetchInvoicesInDateRange(userId, startMillis, endMillis)
+
+    override suspend fun fetchInventoryOnce(userId: String): Result<List<InventoryItem>> =
+        cloud.fetchInventoryOnce(userId).onSuccess { list ->
+            if (!local.hasPendingOfflineWrites()) {
+                local.mirrorInventoryFromCloud(userId, list)
+            }
+        }
+
+    override suspend fun fetchPartiesOnce(userId: String): Result<List<Party>> =
+        cloud.fetchPartiesOnce(userId).onSuccess { list ->
+            if (!local.hasPendingOfflineWrites()) {
+                local.mirrorPartiesFromCloud(userId, list)
+            }
+        }
+
+    override suspend fun fetchStockMovementsOnce(userId: String, limit: Long): Result<List<StockMovement>> =
+        cloud.fetchStockMovementsOnce(userId, limit).onSuccess { list ->
+            if (!local.hasPendingOfflineWrites()) {
+                local.mirrorMovementsFromCloud(userId, list)
+            }
+        }
+
+    override suspend fun fetchShippingAddressesOnce(userId: String): Result<List<SavedShippingAddress>> =
+        cloud.fetchShippingAddressesOnce(userId).onSuccess { list ->
+            if (!local.hasPendingOfflineWrites()) {
+                local.mirrorShippingAddressesFromCloud(userId, list)
+            }
+        }
+
+    override suspend fun fetchVehiclesOnce(userId: String): Result<List<SavedVehicle>> =
+        cloud.fetchVehiclesOnce(userId).onSuccess { list ->
+            if (!local.hasPendingOfflineWrites()) {
+                local.mirrorVehiclesFromCloud(userId, list)
+            }
+        }
+
+    override suspend fun fetchExpensesOnce(userId: String, limit: Long): Result<List<Expense>> =
+        cloud.fetchExpensesOnce(userId, limit).onSuccess { list ->
+            if (!local.hasPendingOfflineWrites()) {
+                local.mirrorExpensesFromCloud(userId, list)
+            }
+        }
+
+    override suspend fun fetchExpensesInDateRange(
+        userId: String,
+        startMillis: Long,
+        endMillis: Long,
+    ): Result<List<Expense>> = cloud.fetchExpensesInDateRange(userId, startMillis, endMillis)
+
+    override suspend fun fetchPartyPaymentsOnce(userId: String, limit: Long): Result<List<PartyLedgerPayment>> =
+        cloud.fetchPartyPaymentsOnce(userId, limit).onSuccess { list ->
+            if (!local.hasPendingOfflineWrites()) {
+                local.mirrorPartyPaymentsFromCloud(userId, list)
+            }
+        }
+
+    override suspend fun fetchPartyPaymentsInDateRange(
+        userId: String,
+        startMillis: Long,
+        endMillis: Long,
+    ): Result<List<PartyLedgerPayment>> = cloud.fetchPartyPaymentsInDateRange(userId, startMillis, endMillis)
+
+    override suspend fun fetchSubscriptionConfigOnce(): Result<SubscriptionPlanConfig> =
+        cloud.fetchSubscriptionConfigOnce()
+
+    override suspend fun fetchAppSubscriptionSettingsOnce(): Result<AppSubscriptionSettings> =
+        cloud.fetchAppSubscriptionSettingsOnce()
+
+    override suspend fun fetchTeamMembersOnce(userId: String): Result<List<TeamMember>> =
+        cloud.fetchTeamMembersOnce(userId)
+
+    override suspend fun fetchSharedWorkspacesOnce(memberEmail: String): Result<List<WorkspaceLink>> =
+        cloud.fetchSharedWorkspacesOnce(memberEmail)
+
+    override suspend fun saveProfile(userId: String, profile: BusinessProfile): Result<Unit> {
+        // Persist base64 logo/signature strictly on-device (never upload base64 blobs to Firestore)
+        local.saveLocalBrandingMedia(userId, profile.logoBase64, profile.signatureBase64)
+        return cloud.saveProfile(userId, profile.copy(logoBase64 = "", signatureBase64 = ""))
+    }
 
     override suspend fun syncUserSessionProfile(
         userId: String,
@@ -195,6 +319,11 @@ class SyncedBillingDataStore(
     override suspend fun saveInventoryItem(userId: String, item: InventoryItem): Result<String> =
         cloud.saveInventoryItem(userId, item)
 
+    override suspend fun saveInventoryItemsBatch(
+        userId: String,
+        items: List<InventoryItem>,
+    ): Result<Int> = cloud.saveInventoryItemsBatch(userId, items)
+
     override suspend fun adjustStockManually(
         userId: String,
         item: InventoryItem,
@@ -202,10 +331,42 @@ class SyncedBillingDataStore(
         note: String,
     ): Result<Unit> = cloud.adjustStockManually(userId, item, deltaQty, note)
 
+    override suspend fun quickStockIn(
+        userId: String,
+        item: InventoryItem,
+        addQty: Double,
+        purchaseCost: Double?,
+        supplierOrNote: String,
+    ): Result<Unit> = cloud.quickStockIn(userId, item, addQty, purchaseCost, supplierOrNote)
+
     override suspend fun deleteInventoryItem(userId: String, itemId: String): Result<Unit> {
         val result = cloud.deleteInventoryItem(userId, itemId)
         if (result.isSuccess) {
             local.deleteInventoryItem(userId, itemId)
+            local.markOfflineWritesSynced(userId)
+        }
+        return result
+    }
+
+    override suspend fun saveExpense(userId: String, expense: Expense): Result<Unit> =
+        cloud.saveExpense(userId, expense)
+
+    override suspend fun deleteExpense(userId: String, expenseId: String): Result<Unit> {
+        val result = cloud.deleteExpense(userId, expenseId)
+        if (result.isSuccess) {
+            local.deleteExpense(userId, expenseId)
+            local.markOfflineWritesSynced(userId)
+        }
+        return result
+    }
+
+    override suspend fun savePartyPayment(userId: String, payment: PartyLedgerPayment): Result<Unit> =
+        cloud.savePartyPayment(userId, payment)
+
+    override suspend fun deletePartyPayment(userId: String, paymentId: String): Result<Unit> {
+        val result = cloud.deletePartyPayment(userId, paymentId)
+        if (result.isSuccess) {
+            local.deletePartyPayment(userId, paymentId)
             local.markOfflineWritesSynced(userId)
         }
         return result

@@ -5,13 +5,18 @@ import com.example.model.AccountMode
 import com.example.model.AppSubscriptionSettings
 import com.example.model.BillType
 import com.example.model.BusinessProfile
+import com.example.model.Expense
+import com.example.model.ExpenseCategory
+import com.example.model.ExpensePaymentMode
 import com.example.model.IndianMobileHelper
 import com.example.model.InventoryItem
 import com.example.model.Invoice
 import com.example.model.InvoiceLineItem
 import com.example.model.InvoiceSource
 import com.example.model.InvoiceTemplate
+import com.example.model.LedgerDirection
 import com.example.model.Party
+import com.example.model.PartyLedgerPayment
 import com.example.model.PartyType
 import com.example.model.PaymentStatus
 import com.example.model.RegisteredUserEntry
@@ -26,6 +31,7 @@ import com.example.model.SubscriptionStatus
 import com.example.model.TeamMember
 import com.example.model.TeamRole
 import com.example.model.WorkspaceLink
+import com.example.security.AppCryptoVault
 import com.example.util.BackupRestoreManager
 import com.example.util.BillingBackupBundle
 import com.example.util.IndianGstCalculator
@@ -63,6 +69,8 @@ class LocalBillingStore(context: Context) : BillingDataStore {
     private val _movements = MutableStateFlow<List<StockMovement>>(emptyList())
     private val _shippingAddresses = MutableStateFlow<List<SavedShippingAddress>>(emptyList())
     private val _vehicles = MutableStateFlow<List<SavedVehicle>>(emptyList())
+    private val _expenses = MutableStateFlow<List<Expense>>(emptyList())
+    private val _partyPayments = MutableStateFlow<List<PartyLedgerPayment>>(emptyList())
     private val _subscriptionConfig = MutableStateFlow(SubscriptionPlanConfig())
     private val _appSubscriptionSettings = MutableStateFlow(AppSubscriptionSettings())
     private val _teamMembers = MutableStateFlow<List<TeamMember>>(emptyList())
@@ -85,6 +93,8 @@ class LocalBillingStore(context: Context) : BillingDataStore {
     override fun observeStockMovements(userId: String): Flow<List<StockMovement>> = _movements.asStateFlow()
     override fun observeShippingAddresses(userId: String): Flow<List<SavedShippingAddress>> = _shippingAddresses.asStateFlow()
     override fun observeVehicles(userId: String): Flow<List<SavedVehicle>> = _vehicles.asStateFlow()
+    override fun observeExpenses(userId: String): Flow<List<Expense>> = _expenses.asStateFlow()
+    override fun observePartyPayments(userId: String): Flow<List<PartyLedgerPayment>> = _partyPayments.asStateFlow()
     override fun observeSubscriptionConfig(): Flow<SubscriptionPlanConfig> = _subscriptionConfig.asStateFlow()
     override fun observeAppSubscriptionSettings(): Flow<AppSubscriptionSettings> = _appSubscriptionSettings.asStateFlow()
     override fun observeAllRegisteredUsers(): Flow<List<RegisteredUserEntry>> = flowOf(emptyList())
@@ -92,6 +102,96 @@ class LocalBillingStore(context: Context) : BillingDataStore {
     override fun observeSharedWorkspaces(memberEmail: String): Flow<List<WorkspaceLink>> = flowOf(emptyList())
     override fun observeSubscriptionRequests(userId: String, isAdmin: Boolean): Flow<List<SubscriptionMandateRequest>> =
         _subscriptionRequests.asStateFlow()
+
+    override suspend fun fetchProfileOnce(userId: String): Result<BusinessProfile?> = Result.success(_profile.value)
+
+    override suspend fun fetchInvoicesOnce(userId: String, limit: Long): Result<List<Invoice>> =
+        Result.success(_invoices.value.take(limit.toInt().coerceAtLeast(1)))
+
+    override suspend fun fetchInvoicesInDateRange(
+        userId: String,
+        startMillis: Long,
+        endMillis: Long,
+    ): Result<List<Invoice>> = Result.success(
+        _invoices.value.filter { inv ->
+            val ms = IndianGstCalculator.parseInvoiceDateMillis(inv.invoiceDate)
+                ?: inv.createdAt?.toDate()?.time
+                ?: return@filter false
+            ms in startMillis..endMillis
+        },
+    )
+
+    override suspend fun fetchInventoryOnce(userId: String): Result<List<InventoryItem>> =
+        Result.success(_inventory.value)
+
+    override suspend fun fetchPartiesOnce(userId: String): Result<List<Party>> =
+        Result.success(_parties.value)
+
+    override suspend fun fetchStockMovementsOnce(userId: String, limit: Long): Result<List<StockMovement>> =
+        Result.success(_movements.value.take(limit.toInt().coerceAtLeast(1)))
+
+    override suspend fun fetchShippingAddressesOnce(userId: String): Result<List<SavedShippingAddress>> =
+        Result.success(_shippingAddresses.value)
+
+    override suspend fun fetchVehiclesOnce(userId: String): Result<List<SavedVehicle>> =
+        Result.success(_vehicles.value)
+
+    override suspend fun fetchExpensesOnce(userId: String, limit: Long): Result<List<Expense>> =
+        Result.success(_expenses.value.take(limit.toInt().coerceAtLeast(1)))
+
+    override suspend fun fetchExpensesInDateRange(
+        userId: String,
+        startMillis: Long,
+        endMillis: Long,
+    ): Result<List<Expense>> = Result.success(
+        _expenses.value.filter { exp ->
+            val ms = IndianGstCalculator.parseInvoiceDateMillis(exp.date)
+                ?: exp.createdAt?.toDate()?.time
+                ?: return@filter false
+            ms in startMillis..endMillis
+        },
+    )
+
+    override suspend fun fetchPartyPaymentsOnce(userId: String, limit: Long): Result<List<PartyLedgerPayment>> =
+        Result.success(_partyPayments.value.take(limit.toInt().coerceAtLeast(1)))
+
+    override suspend fun fetchPartyPaymentsInDateRange(
+        userId: String,
+        startMillis: Long,
+        endMillis: Long,
+    ): Result<List<PartyLedgerPayment>> = Result.success(
+        _partyPayments.value.filter { pay ->
+            val ms = IndianGstCalculator.parseInvoiceDateMillis(pay.date)
+                ?: pay.createdAt?.toDate()?.time
+                ?: return@filter false
+            ms in startMillis..endMillis
+        },
+    )
+
+    override suspend fun fetchSubscriptionConfigOnce(): Result<SubscriptionPlanConfig> =
+        Result.success(_subscriptionConfig.value)
+
+    override suspend fun fetchAppSubscriptionSettingsOnce(): Result<AppSubscriptionSettings> =
+        Result.success(_appSubscriptionSettings.value)
+
+    override suspend fun fetchTeamMembersOnce(userId: String): Result<List<TeamMember>> =
+        Result.success(_teamMembers.value)
+
+    override suspend fun fetchSharedWorkspacesOnce(memberEmail: String): Result<List<WorkspaceLink>> =
+        Result.success(emptyList())
+
+    fun localBrandingMedia(): Pair<String, String> =
+        (_profile.value?.logoBase64.orEmpty()) to (_profile.value?.signatureBase64.orEmpty())
+
+    suspend fun saveLocalBrandingMedia(userId: String, logoBase64: String, signatureBase64: String) =
+        mutex.withLock {
+            val base = _profile.value ?: BusinessProfile(userId = userId)
+            _profile.value = base.copy(
+                logoBase64 = logoBase64.take(150000),
+                signatureBase64 = signatureBase64.take(150000),
+            )
+            persistToDisk()
+        }
 
     fun hasPendingOfflineWrites(): Boolean = pendingOfflineWrites && hasAnyLocalData()
 
@@ -165,6 +265,18 @@ class LocalBillingStore(context: Context) : BillingDataStore {
 
     suspend fun mirrorVehiclesFromCloud(uid: String, list: List<SavedVehicle>) = mutex.withLock {
         _vehicles.value = list
+        lastSyncedUid = uid
+        persistToDisk()
+    }
+
+    suspend fun mirrorExpensesFromCloud(uid: String, list: List<Expense>) = mutex.withLock {
+        _expenses.value = list
+        lastSyncedUid = uid
+        persistToDisk()
+    }
+
+    suspend fun mirrorPartyPaymentsFromCloud(uid: String, list: List<PartyLedgerPayment>) = mutex.withLock {
+        _partyPayments.value = list
         lastSyncedUid = uid
         persistToDisk()
     }
@@ -595,6 +707,65 @@ class LocalBillingStore(context: Context) : BillingDataStore {
             }
         }
 
+    override suspend fun saveInventoryItemsBatch(
+        userId: String,
+        items: List<InventoryItem>,
+    ): Result<Int> =
+        mutex.withLock {
+            runCatching {
+                val valid = items.filter { it.name.trim().isNotEmpty() }
+                if (valid.isEmpty()) return@runCatching 0
+                val now = Timestamp.now()
+                val list = _inventory.value.toMutableList()
+                var count = 0
+                for (item in valid) {
+                    val name = item.name.trim().take(150)
+                    val unit = item.unit.trim().uppercase(Locale.US).ifBlank { "PCS" }.take(20)
+                    val saleRate = IndianGstCalculator.round2(item.saleRate.coerceIn(0.0, 999999999.0))
+                    val purchaseRate = IndianGstCalculator.round2(item.purchaseRate.coerceIn(0.0, 999999999.0))
+                    val gstRate = IndianGstCalculator.round2(item.gstRate.coerceIn(0.0, 100.0))
+                    val id = item.id.ifBlank { newId() }
+                    val existingIdx = list.indexOfFirst { it.id == id }
+                    if (existingIdx >= 0) {
+                        val existing = list[existingIdx]
+                        list[existingIdx] = existing.copy(
+                            name = name,
+                            hsnSac = item.hsnSac.trim().take(20),
+                            unit = unit,
+                            saleRate = saleRate,
+                            purchaseRate = purchaseRate,
+                            gstRate = gstRate,
+                            updatedAt = now,
+                        )
+                    } else {
+                        list.add(
+                            item.copy(
+                                id = id,
+                                userId = userId,
+                                name = name,
+                                hsnSac = item.hsnSac.trim().take(20),
+                                unit = unit,
+                                currentStock = IndianGstCalculator.round3(item.currentStock.coerceIn(-999999999.0, 999999999.0)),
+                                minStockAlert = IndianGstCalculator.round3(item.minStockAlert.coerceIn(0.0, 999999999.0)),
+                                saleRate = saleRate,
+                                purchaseRate = purchaseRate,
+                                gstRate = gstRate,
+                                category = item.category.trim().take(80),
+                                description = item.description.trim().take(300),
+                                createdAt = now,
+                                updatedAt = now,
+                            ),
+                        )
+                    }
+                    count++
+                }
+                _inventory.value = list.sortedBy { it.name.lowercase(Locale.US) }
+                markOfflineDirtyIfNeeded(userId)
+                persistToDisk()
+                count
+            }
+        }
+
     override suspend fun adjustStockManually(
         userId: String,
         item: InventoryItem,
@@ -634,6 +805,133 @@ class LocalBillingStore(context: Context) : BillingDataStore {
             runCatching {
                 _inventory.value = _inventory.value.filterNot { it.id == itemId }
                 _movements.value = _movements.value.filterNot { it.itemId == itemId }
+                markOfflineDirtyIfNeeded(userId)
+                persistToDisk()
+            }
+        }
+
+    override suspend fun quickStockIn(
+        userId: String,
+        item: InventoryItem,
+        addQty: Double,
+        purchaseCost: Double?,
+        supplierOrNote: String,
+    ): Result<Unit> =
+        mutex.withLock {
+            runCatching {
+                val list = _inventory.value.toMutableList()
+                val idx = list.indexOfFirst { it.id == item.id }
+                require(idx >= 0) { "Inventory item not found." }
+                require(addQty > 0.0) { "Purchase quantity must be greater than zero." }
+                val now = Timestamp.now()
+                val current = list[idx]
+                val newBalance = IndianGstCalculator.round3(current.currentStock + addQty)
+                val updatedCost = if (purchaseCost != null && purchaseCost > 0.0) {
+                    IndianGstCalculator.round2(purchaseCost)
+                } else {
+                    current.purchaseRate
+                }
+                list[idx] = current.copy(
+                    currentStock = newBalance,
+                    purchaseRate = updatedCost,
+                    updatedAt = now,
+                )
+                _inventory.value = list.sortedBy { it.name.lowercase(Locale.US) }
+                appendMovementInternal(
+                    userId = userId,
+                    itemId = current.id,
+                    itemName = current.name,
+                    hsnSac = current.hsnSac,
+                    unit = current.unit,
+                    movementType = StockMovementType.PURCHASE_IN,
+                    quantityDelta = IndianGstCalculator.round3(addQty),
+                    balanceAfter = newBalance,
+                    partyName = supplierOrNote.trim().take(150),
+                    note = supplierOrNote.trim().ifBlank { "Quick Stock In / Purchase Entry" }.take(300),
+                )
+                markOfflineDirtyIfNeeded(userId)
+                persistToDisk()
+            }
+        }
+
+    override suspend fun saveExpense(userId: String, expense: Expense): Result<Unit> =
+        mutex.withLock {
+            runCatching {
+                val title = expense.title.trim().take(150)
+                require(title.isNotEmpty()) { "Expense title is required." }
+                val amount = IndianGstCalculator.round2(expense.amount.coerceIn(0.0, 999999999.0))
+                require(amount >= 0.01) { "Expense amount must be greater than ₹0." }
+                val now = Timestamp.now()
+                val list = _expenses.value.toMutableList()
+                val id = expense.id.ifBlank { newId() }
+                val idx = list.indexOfFirst { it.id == id }
+                val saved = expense.copy(
+                    id = id,
+                    userId = userId,
+                    title = title,
+                    category = ExpenseCategory.fromRaw(expense.category).name,
+                    amount = amount,
+                    paymentMode = ExpensePaymentMode.fromRaw(expense.paymentMode).name,
+                    date = IndianGstCalculator.formatDisplayDate(expense.date).ifBlank { IndianGstCalculator.todayFormatted() }.take(30),
+                    gstInput = IndianGstCalculator.round2(expense.gstInput.coerceIn(0.0, 999999999.0)),
+                    receiptRef = expense.receiptRef.trim().take(200),
+                    notes = expense.notes.trim().take(300),
+                    createdAt = if (idx >= 0) list[idx].createdAt ?: now else now,
+                    updatedAt = now,
+                )
+                if (idx >= 0) list[idx] = saved else list.add(0, saved)
+                _expenses.value = list
+                markOfflineDirtyIfNeeded(userId)
+                persistToDisk()
+            }
+        }
+
+    override suspend fun deleteExpense(userId: String, expenseId: String): Result<Unit> =
+        mutex.withLock {
+            runCatching {
+                _expenses.value = _expenses.value.filterNot { it.id == expenseId }
+                markOfflineDirtyIfNeeded(userId)
+                persistToDisk()
+            }
+        }
+
+    override suspend fun savePartyPayment(userId: String, payment: PartyLedgerPayment): Result<Unit> =
+        mutex.withLock {
+            runCatching {
+                val partyName = payment.partyName.trim().take(150)
+                require(partyName.isNotEmpty()) { "Party name is required." }
+                val amount = IndianGstCalculator.round2(payment.amount.coerceIn(0.0, 999999999.0))
+                require(amount >= 0.01) { "Payment amount must be greater than ₹0." }
+                val now = Timestamp.now()
+                val list = _partyPayments.value.toMutableList()
+                val id = payment.id.ifBlank { newId() }
+                val idx = list.indexOfFirst { it.id == id }
+                val saved = payment.copy(
+                    id = id,
+                    userId = userId,
+                    partyName = partyName,
+                    partyId = payment.partyId.trim().take(128),
+                    direction = LedgerDirection.fromRaw(payment.direction).name,
+                    amount = amount,
+                    paymentMode = payment.paymentMode.trim().uppercase(Locale.US).ifBlank { "CASH" }.take(40),
+                    date = IndianGstCalculator.formatDisplayDate(payment.date).ifBlank { IndianGstCalculator.todayFormatted() }.take(30),
+                    referenceInvoiceId = payment.referenceInvoiceId.trim().take(128),
+                    referenceInvoiceNo = payment.referenceInvoiceNo.trim().take(50),
+                    notes = payment.notes.trim().take(300),
+                    createdAt = if (idx >= 0) list[idx].createdAt ?: now else now,
+                    updatedAt = now,
+                )
+                if (idx >= 0) list[idx] = saved else list.add(0, saved)
+                _partyPayments.value = list
+                markOfflineDirtyIfNeeded(userId)
+                persistToDisk()
+            }
+        }
+
+    override suspend fun deletePartyPayment(userId: String, paymentId: String): Result<Unit> =
+        mutex.withLock {
+            runCatching {
+                _partyPayments.value = _partyPayments.value.filterNot { it.id == paymentId }
                 markOfflineDirtyIfNeeded(userId)
                 persistToDisk()
             }
@@ -1277,8 +1575,22 @@ class LocalBillingStore(context: Context) : BillingDataStore {
     private fun loadFromDiskSync() {
         if (!storeFile.exists()) return
         runCatching {
-            val raw = storeFile.readText(Charsets.UTF_8)
-            if (raw.isBlank()) return
+            val storedText = storeFile.readText(Charsets.UTF_8)
+            if (storedText.isBlank()) return
+            val decrypted = AppCryptoVault.decryptLocalPayload(storedText)
+            if (decrypted.decryptionFailed || decrypted.plaintext.isBlank()) return
+            val raw = decrypted.plaintext
+            // Transparently upgrade any legacy plaintext store to AES-256-GCM encrypted vault
+            if (!decrypted.wasEncrypted && AppCryptoVault.isKeystoreEncryptionAvailable()) {
+                runCatching {
+                    val encrypted = AppCryptoVault.encryptLocalPayload(raw)
+                    if (encrypted.startsWith(AppCryptoVault.ENVELOPE_PREFIX)) {
+                        val tmp = File(appContext.filesDir, "$STORE_FILE_NAME.mig.tmp")
+                        tmp.writeText(encrypted, Charsets.UTF_8)
+                        tmp.renameTo(storeFile)
+                    }
+                }
+            }
             val bundle = BackupRestoreManager.parseBackupJson(raw)
             val now = Timestamp.now()
             val loadedProfile = bundle.businessProfile?.copy(id = OFFLINE_USER_ID, userId = OFFLINE_USER_ID)
@@ -1342,6 +1654,53 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                     }
                 }
             }
+            val expArr = root.optJSONArray("expenses") ?: JSONArray()
+            _expenses.value = buildList {
+                for (i in 0 until expArr.length()) {
+                    expArr.optJSONObject(i)?.let { obj ->
+                        add(
+                            Expense(
+                                id = obj.optString("id", "").ifBlank { newId() },
+                                userId = OFFLINE_USER_ID,
+                                title = obj.optString("title", ""),
+                                category = ExpenseCategory.fromRaw(obj.optString("category", "")).name,
+                                amount = obj.optDouble("amount", 0.0),
+                                paymentMode = ExpensePaymentMode.fromRaw(obj.optString("paymentMode", "")).name,
+                                date = obj.optString("date", ""),
+                                gstInput = obj.optDouble("gstInput", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+                                receiptRef = obj.optString("receiptRef", ""),
+                                notes = obj.optString("notes", ""),
+                                createdAt = Timestamp(obj.optLong("createdAtSec", now.seconds), 0),
+                                updatedAt = now,
+                            ),
+                        )
+                    }
+                }
+            }
+            val payArr = root.optJSONArray("partyPayments") ?: JSONArray()
+            _partyPayments.value = buildList {
+                for (i in 0 until payArr.length()) {
+                    payArr.optJSONObject(i)?.let { obj ->
+                        add(
+                            PartyLedgerPayment(
+                                id = obj.optString("id", "").ifBlank { newId() },
+                                userId = OFFLINE_USER_ID,
+                                partyName = obj.optString("partyName", ""),
+                                partyId = obj.optString("partyId", ""),
+                                direction = LedgerDirection.fromRaw(obj.optString("direction", "")).name,
+                                amount = obj.optDouble("amount", 0.0),
+                                paymentMode = obj.optString("paymentMode", "CASH"),
+                                date = obj.optString("date", ""),
+                                referenceInvoiceId = obj.optString("referenceInvoiceId", ""),
+                                referenceInvoiceNo = obj.optString("referenceInvoiceNo", ""),
+                                notes = obj.optString("notes", ""),
+                                createdAt = Timestamp(obj.optLong("createdAtSec", now.seconds), 0),
+                                updatedAt = now,
+                            ),
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -1355,6 +1714,8 @@ class LocalBillingStore(context: Context) : BillingDataStore {
             savedVehicles = _vehicles.value,
         )
         val movementsSnapshot = _movements.value
+        val expensesSnapshot = _expenses.value
+        val paymentsSnapshot = _partyPayments.value
         val pendingFlag = pendingOfflineWrites
         val syncedUidSnapshot = lastSyncedUid
         withContext(Dispatchers.IO) {
@@ -1386,8 +1747,52 @@ class LocalBillingStore(context: Context) : BillingDataStore {
                         }
                     },
                 )
+                root.put(
+                    "expenses",
+                    JSONArray().apply {
+                        expensesSnapshot.forEach { e ->
+                            put(
+                                JSONObject().apply {
+                                    put("id", e.id)
+                                    put("title", e.title)
+                                    put("category", e.category)
+                                    put("amount", e.amount)
+                                    put("paymentMode", e.paymentMode)
+                                    put("date", e.date)
+                                    put("gstInput", e.gstInput)
+                                    put("receiptRef", e.receiptRef)
+                                    put("notes", e.notes)
+                                    put("createdAtSec", e.createdAt?.seconds ?: Timestamp.now().seconds)
+                                },
+                            )
+                        }
+                    },
+                )
+                root.put(
+                    "partyPayments",
+                    JSONArray().apply {
+                        paymentsSnapshot.forEach { p ->
+                            put(
+                                JSONObject().apply {
+                                    put("id", p.id)
+                                    put("partyName", p.partyName)
+                                    put("partyId", p.partyId)
+                                    put("direction", p.direction)
+                                    put("amount", p.amount)
+                                    put("paymentMode", p.paymentMode)
+                                    put("date", p.date)
+                                    put("referenceInvoiceId", p.referenceInvoiceId)
+                                    put("referenceInvoiceNo", p.referenceInvoiceNo)
+                                    put("notes", p.notes)
+                                    put("createdAtSec", p.createdAt?.seconds ?: Timestamp.now().seconds)
+                                },
+                            )
+                        }
+                    },
+                )
+                val payload = AppCryptoVault.encryptLocalPayload(root.toString())
                 val tmp = File(appContext.filesDir, "$STORE_FILE_NAME.tmp")
-                tmp.writeText(root.toString(), Charsets.UTF_8)
+                tmp.writeText(payload, Charsets.UTF_8)
                 tmp.renameTo(storeFile)
             }
         }
@@ -1401,6 +1806,8 @@ class LocalBillingStore(context: Context) : BillingDataStore {
         _movements.value = emptyList()
         _shippingAddresses.value = emptyList()
         _vehicles.value = emptyList()
+        _expenses.value = emptyList()
+        _partyPayments.value = emptyList()
         pendingOfflineWrites = false
         lastSyncedUid = ""
         withContext(Dispatchers.IO) {

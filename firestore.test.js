@@ -767,5 +767,158 @@ test("Users Directory & Firm Details Sync: ONLY Admin can list users; owners syn
   await assertSucceeds(adminDb.collection("users").doc(ALICE_UID).get());
 });
 
+test("Expense: owner CRUD, category/paymentMode/amount validation, and cross-user denial", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = nowPast(10000);
+
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("expenses").get());
+
+  // Valid create matching Kotlin KhataBillRepository.saveExpense (with optional gstInput & receiptRef)
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("expenses").doc("exp_01").set({
+      userId: ALICE_UID,
+      title: "Godown Monthly Rent",
+      category: "RENT",
+      amount: 18500.0,
+      paymentMode: "UPI",
+      date: "10/12/2026",
+      gstInput: 1800.0,
+      receiptRef: "RENT-DEC-2026",
+      notes: "Paid to landlord",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Valid partial update
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("expenses").doc("exp_01").update({
+      title: "Godown Rent - Dec",
+      category: "RENT",
+      amount: 19000.0,
+      paymentMode: "BANK",
+      date: "10/12/2026",
+      gstInput: 1900.0,
+      receiptRef: "NEFT-12345",
+      notes: "NEFT ref 123",
+      updatedAt: nowPast(1000),
+    })
+  );
+
+  // Owner list succeeds
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("expenses").get());
+
+  // Reject invalid category, zero/negative amount, or negative gstInput
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("expenses").doc("exp_bad_cat").set({
+      userId: ALICE_UID,
+      title: "Invalid",
+      category: "PARTY_FUN",
+      amount: 500,
+      paymentMode: "CASH",
+      date: "10/12/2026",
+      gstInput: 0,
+      receiptRef: "",
+      notes: "",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("expenses").doc("exp_zero").set({
+      userId: ALICE_UID,
+      title: "Zero",
+      category: "OTHER",
+      amount: 0,
+      paymentMode: "CASH",
+      date: "10/12/2026",
+      gstInput: 0,
+      receiptRef: "",
+      notes: "",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("expenses").doc("exp_neg_gst").set({
+      userId: ALICE_UID,
+      title: "Negative GST",
+      category: "OTHER",
+      amount: 500,
+      paymentMode: "CASH",
+      date: "10/12/2026",
+      gstInput: -50,
+      receiptRef: "",
+      notes: "",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Cross-user read/write denied
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("expenses").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("expenses").doc("exp_01").delete());
+
+  // Owner delete succeeds
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("expenses").doc("exp_01").delete());
+});
+
+test("PartyLedgerPayment: owner CRUD for Khata udhaar payments, validation, and cross-user denial", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = nowPast(10000);
+
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("party_payments").get());
+
+  // Valid create matching Kotlin KhataBillRepository.savePartyLedgerPayment
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("party_payments").doc("pay_01").set({
+      userId: ALICE_UID,
+      partyName: "YASH BUILDERS",
+      partyId: "party_yash",
+      direction: "RECEIVED",
+      amount: 15000.0,
+      paymentMode: "UPI",
+      date: "10/12/2026",
+      referenceInvoiceId: "inv_1534",
+      referenceInvoiceNo: "1534",
+      notes: "Partial udhaar received",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("party_payments").get());
+
+  // Reject invalid direction
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("party_payments").doc("pay_bad").set({
+      userId: ALICE_UID,
+      partyName: "YASH BUILDERS",
+      partyId: "",
+      direction: "BORROWED",
+      amount: 500,
+      paymentMode: "CASH",
+      date: "10/12/2026",
+      referenceInvoiceId: "",
+      referenceInvoiceNo: "",
+      notes: "",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Cross-user denied
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("party_payments").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("party_payments").doc("pay_01").delete());
+
+  // Owner delete succeeds
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("party_payments").doc("pay_01").delete());
+});
+
+
 
 

@@ -9,6 +9,7 @@ import com.example.model.BillType
 import com.example.model.BusinessProfile
 import com.example.model.Invoice
 import com.example.model.TaxType
+import com.example.security.SecuritySanitizer
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -220,14 +221,8 @@ object InvoiceCsvExporter {
     private fun csvRow(vararg fields: String): String =
         fields.joinToString(",") { escapeCsvField(it) }
 
-    private fun escapeCsvField(raw: String): String {
-        val clean = raw.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
-        return if (clean.contains(',') || clean.contains('"') || clean.startsWith(' ') || clean.endsWith(' ')) {
-            "\"${clean.replace("\"", "\"\"")}\""
-        } else {
-            clean
-        }
-    }
+    private fun escapeCsvField(raw: String): String =
+        SecuritySanitizer.escapeSafeCsvField(raw)
 
     private fun formatDecimal(value: Double): String {
         val rounded = IndianGstCalculator.round2(value)

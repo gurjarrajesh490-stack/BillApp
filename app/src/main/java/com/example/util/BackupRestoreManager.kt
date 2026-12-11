@@ -18,6 +18,7 @@ import com.example.model.PaymentStatus
 import com.example.model.SavedShippingAddress
 import com.example.model.SavedVehicle
 import com.example.model.TaxType
+import com.example.security.SecuritySanitizer
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -182,12 +183,15 @@ object BackupRestoreManager {
         uri: Uri,
         defaultSellerState: String = "Rajasthan",
     ): Result<BillingBackupBundle> = runCatching {
-        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: throw IllegalArgumentException("Could not read selected backup file.")
+        val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+            SecuritySanitizer.readBoundedBytes(stream, MAX_BACKUP_FILE_BYTES)
+        } ?: throw IllegalArgumentException("Could not read selected backup file.")
         require(bytes.isNotEmpty()) { "Selected backup file is empty." }
         val raw = decodeBackupBytes(bytes)
         parseBackupJson(raw, defaultSellerState)
     }
+
+    private const val MAX_BACKUP_FILE_BYTES = 15 * 1024 * 1024 // 15 MB safety limit
 
     private fun decodeBackupBytes(bytes: ByteArray): String {
         val text = when {

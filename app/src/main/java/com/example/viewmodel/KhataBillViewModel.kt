@@ -25,13 +25,18 @@ import com.example.model.AppSubscriptionSettings
 import com.example.model.BillType
 import com.example.model.BulkBillDraft
 import com.example.model.BusinessProfile
+import com.example.model.Expense
 import com.example.model.IndianMobileHelper
 import com.example.model.InventoryItem
 import com.example.model.Invoice
 import com.example.model.InvoiceTemplate
+import com.example.model.LedgerDirection
+import com.example.model.MonthlyReportSnapshot
 import com.example.model.Party
+import com.example.model.PartyLedgerPayment
 import com.example.model.PaymentStatus
 import com.example.model.RegisteredUserEntry
+import com.example.model.ReportDateFilter
 import com.example.model.SavedShippingAddress
 import com.example.model.SavedVehicle
 import com.example.model.StockMovement
@@ -45,26 +50,28 @@ import com.example.model.WorkspaceLink
 import com.example.util.BackupRestoreManager
 import com.example.util.BulkBillParser
 import com.example.util.IndianGstCalculator
+import com.example.util.InventoryItemAutoSyncHelper
+import com.example.util.MembershipAccessGate
+import com.example.util.MembershipAccessState
+import com.example.util.MonthlyReportCalculator
 import com.example.util.PartyAutoSyncHelper
 import com.example.util.SubscriptionCalculator
 import org.json.JSONArray
 import java.util.Locale
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -100,18 +107,8 @@ class KhataBillViewModel(
     val billingConnectionStatus: StateFlow<BillingConnectionStatus> = playBillingService.connectionStatusFlow
     val playBillingStatusMessage: StateFlow<String> = playBillingService.playStatusMessageFlow
 
-    val appSubscriptionSettings: StateFlow<AppSubscriptionSettings> =
-        repository.observeAppSubscriptionSettings()
-            .catch { error ->
-                if (error is CancellationException) throw error
-                Log.w(TAG, "Failed to load app_config/subscription_settings", error)
-                emit(AppSubscriptionSettings())
-            }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                initialValue = AppSubscriptionSettings(),
-            )
+    private val _appSubscriptionSettings = MutableStateFlow(AppSubscriptionSettings())
+    val appSubscriptionSettings: StateFlow<AppSubscriptionSettings> = _appSubscriptionSettings.asStateFlow()
 
     val registeredUsersDirectory: StateFlow<List<RegisteredUserEntry>> =
         (if (isAppAdmin) repository.observeAllRegisteredUsers() else flowOf(emptyList()))
@@ -155,59 +152,38 @@ class KhataBillViewModel(
     private val _openTestModeSignal = MutableStateFlow(0)
     val openTestModeSignal: StateFlow<Int> = _openTestModeSignal.asStateFlow()
 
-    val profileState: StateFlow<UiState<BusinessProfile?>> =
-        repository.observeProfile(currentUserId).toUiState("Failed to load business profile")
+    // Cost-optimized session-cached StateFlows (populated via one-time get() instead of permanent onSnapshot listeners)
+    private val _profileLoaded = MutableStateFlow(false)
 
-    val invoicesState: StateFlow<UiState<List<Invoice>>> =
-        repository.observeInvoices(currentUserId).toUiState("Failed to load invoices")
+    private val _profileState = MutableStateFlow<UiState<BusinessProfile?>>(UiState.Loading)
+    val profileState: StateFlow<UiState<BusinessProfile?>> = _profileState.asStateFlow()
 
-    val inventoryState: StateFlow<UiState<List<InventoryItem>>> =
-        repository.observeInventory(currentUserId).toUiState("Failed to load inventory")
+    private val _invoicesState = MutableStateFlow<UiState<List<Invoice>>>(UiState.Success(emptyList()))
+    val invoicesState: StateFlow<UiState<List<Invoice>>> = _invoicesState.asStateFlow()
 
-    val partiesState: StateFlow<UiState<List<Party>>> =
-        repository.observeParties(currentUserId).toUiState("Failed to load parties")
+    private val _inventoryState = MutableStateFlow<UiState<List<InventoryItem>>>(UiState.Success(emptyList()))
+    val inventoryState: StateFlow<UiState<List<InventoryItem>>> = _inventoryState.asStateFlow()
 
-    val stockMovementsState: StateFlow<UiState<List<StockMovement>>> =
-        repository.observeStockMovements(currentUserId).toUiState("Failed to load stock ledger")
+    private val _partiesState = MutableStateFlow<UiState<List<Party>>>(UiState.Success(emptyList()))
+    val partiesState: StateFlow<UiState<List<Party>>> = _partiesState.asStateFlow()
 
-    val subscriptionConfig: StateFlow<SubscriptionPlanConfig> =
-        repository.observeSubscriptionConfig()
-            .catch { error ->
-                if (error is CancellationException) throw error
-                Log.w(TAG, "Failed to load subscription config", error)
-                emit(SubscriptionPlanConfig())
-            }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                initialValue = SubscriptionPlanConfig(),
-            )
+    private val _stockMovementsState = MutableStateFlow<UiState<List<StockMovement>>>(UiState.Success(emptyList()))
+    val stockMovementsState: StateFlow<UiState<List<StockMovement>>> = _stockMovementsState.asStateFlow()
 
-    val teamMembers: StateFlow<List<TeamMember>> =
-        repository.observeTeamMembers(currentUserId)
-            .catch { error ->
-                if (error is CancellationException) throw error
-                Log.w(TAG, "Failed to load team members", error)
-                emit(emptyList())
-            }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                initialValue = emptyList(),
-            )
+    private val _expensesState = MutableStateFlow<UiState<List<Expense>>>(UiState.Success(emptyList()))
+    val expensesState: StateFlow<UiState<List<Expense>>> = _expensesState.asStateFlow()
 
-    val sharedWorkspaces: StateFlow<List<WorkspaceLink>> =
-        repository.observeSharedWorkspaces(userEmail)
-            .catch { error ->
-                if (error is CancellationException) throw error
-                Log.w(TAG, "Failed to load shared workspaces", error)
-                emit(emptyList())
-            }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                initialValue = emptyList(),
-            )
+    private val _partyPaymentsState = MutableStateFlow<UiState<List<PartyLedgerPayment>>>(UiState.Success(emptyList()))
+    val partyPaymentsState: StateFlow<UiState<List<PartyLedgerPayment>>> = _partyPaymentsState.asStateFlow()
+
+    private val _subscriptionConfig = MutableStateFlow(SubscriptionPlanConfig())
+    val subscriptionConfig: StateFlow<SubscriptionPlanConfig> = _subscriptionConfig.asStateFlow()
+
+    private val _teamMembers = MutableStateFlow<List<TeamMember>>(emptyList())
+    val teamMembers: StateFlow<List<TeamMember>> = _teamMembers.asStateFlow()
+
+    private val _sharedWorkspaces = MutableStateFlow<List<WorkspaceLink>>(emptyList())
+    val sharedWorkspaces: StateFlow<List<WorkspaceLink>> = _sharedWorkspaces.asStateFlow()
 
     val subscriptionRequests: StateFlow<List<SubscriptionMandateRequest>> =
         repository.observeSubscriptionRequests(signedInUserId, isAppAdmin)
@@ -227,31 +203,49 @@ class KhataBillViewModel(
     )
     val aiSmartScanEnabled: StateFlow<Boolean> = _aiSmartScanEnabled.asStateFlow()
 
-    val savedShippingAddresses: StateFlow<List<SavedShippingAddress>> =
-        repository.observeShippingAddresses(currentUserId)
-            .catch { error ->
-                if (error is CancellationException) throw error
-                Log.w(TAG, "Failed to load saved shipping addresses", error)
-                emit(emptyList())
-            }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                initialValue = emptyList(),
-            )
+    private val _savedShippingAddresses = MutableStateFlow<List<SavedShippingAddress>>(emptyList())
+    val savedShippingAddresses: StateFlow<List<SavedShippingAddress>> = _savedShippingAddresses.asStateFlow()
 
-    val savedVehicles: StateFlow<List<SavedVehicle>> =
-        repository.observeVehicles(currentUserId)
-            .catch { error ->
-                if (error is CancellationException) throw error
-                Log.w(TAG, "Failed to load saved vehicles", error)
-                emit(emptyList())
-            }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                initialValue = emptyList(),
+    private val _savedVehicles = MutableStateFlow<List<SavedVehicle>>(emptyList())
+    val savedVehicles: StateFlow<List<SavedVehicle>> = _savedVehicles.asStateFlow()
+
+    /**
+     * Read-only membership access gate derived strictly from existing profile/trial/Play Billing status.
+     * While Checking or Expired, NO historical business Firestore queries are executed.
+     */
+    val membershipAccessState: StateFlow<MembershipAccessState> =
+        combine(
+            _profileLoaded,
+            _profileState,
+            billingEntitlement,
+            _subscriptionConfig,
+            _teamMembers,
+        ) { loaded, profState, entitlement, cfg, members ->
+            val profile = (profState as? UiState.Success)?.data
+            MembershipAccessGate.evaluate(
+                profileLoaded = loaded,
+                profile = profile,
+                entitlement = entitlement,
+                config = cfg,
+                teamMemberCount = members.count { it.active },
+                isAppAdmin = isAppAdmin,
             )
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = if (isAppAdmin) {
+                MembershipAccessState.Active(badgeLabel = "Admin Active")
+            } else {
+                MembershipAccessState.Checking
+            },
+        )
+
+    // Date-bounded Monthly Report session cache (prevents duplicate Firestore reads on tab/CA clicks)
+    private val _periodReportsCache = MutableStateFlow<Map<String, MonthlyReportSnapshot>>(emptyMap())
+    val periodReportsCache: StateFlow<Map<String, MonthlyReportSnapshot>> = _periodReportsCache.asStateFlow()
+
+    private val _reportLoading = MutableStateFlow(false)
+    val reportLoading: StateFlow<Boolean> = _reportLoading.asStateFlow()
 
     private val _bulkState = MutableStateFlow(BulkUploadUiState())
     val bulkState: StateFlow<BulkUploadUiState> = _bulkState.asStateFlow()
@@ -262,22 +256,21 @@ class KhataBillViewModel(
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
+    private var workspaceSessionLoaded = false
+    private var workspaceSessionLoading = false
+    private var lastSyncedPlanKey: String? = null
+
     private val autoPurgedMovementIds = mutableSetOf<String>()
     private val autoSyncedPartyKeys = mutableSetOf<String>()
     private val dismissedAutoPartyKeys: MutableSet<String> = readDismissedAutoPartyKeys()
+    private val autoSyncedItemKeys = mutableSetOf<String>()
+    private val dismissedAutoItemKeys: MutableSet<String> = readDismissedAutoItemKeys()
 
     init {
-        migrateLegacyPrefsQuickLists()
-        if (isWorkspaceOwner && repository is SyncedBillingDataStore && repository.hasPendingOfflineWrites()) {
-            viewModelScope.launch {
-                autoSyncPendingOfflineData(repository)
-            }
-        }
+        playBillingService.initializeBilling()
+        bootstrapLightweightMembershipMetadata()
+        observeMembershipGateForSessionLoading()
         if (isWorkspaceOwner) {
-            viewModelScope.launch {
-                val cfg = subscriptionConfig.value
-                repository.ensureTrialInitialized(currentUserId, cfg.freeTrialDays)
-            }
             viewModelScope.launch {
                 billingEntitlement.collect { entitlement ->
                     val currentPlanId = if (entitlement.isActive && entitlement.productId.isNotBlank()) {
@@ -286,19 +279,20 @@ class KhataBillViewModel(
                         "free"
                     }
                     val status = if (entitlement.isActive && currentPlanId != "free") "active" else "free"
-                    repository.syncUserSessionProfile(
-                        userId = signedInUserId,
-                        email = userEmail,
-                        displayName = userDisplayName,
-                        currentPlan = currentPlanId,
-                        planStatus = status,
-                    )
+                    val key = "$currentPlanId|$status"
+                    if (key != lastSyncedPlanKey) {
+                        lastSyncedPlanKey = key
+                        repository.syncUserSessionProfile(
+                            userId = signedInUserId,
+                            email = userEmail,
+                            displayName = userDisplayName,
+                            currentPlan = currentPlanId,
+                            planStatus = status,
+                        )
+                    }
                 }
             }
         }
-        playBillingService.initializeBilling()
-        startAutoPurgeReversalMovements()
-        startAutoSyncPartiesFromInvoices()
     }
 
     override fun onCleared() {
@@ -306,62 +300,352 @@ class KhataBillViewModel(
         playBillingService.endConnection()
     }
 
-    private fun startAutoPurgeReversalMovements() {
+    /**
+     * Step 1 on startup: ONLY fetch lightweight membership/config docs (zero business collection reads).
+     * Historical business data stays completely untouched until [membershipAccessState] is Active.
+     */
+    private fun bootstrapLightweightMembershipMetadata() {
         viewModelScope.launch {
-            combine(stockMovementsState, invoicesState) { movState, invState ->
-                if (movState is UiState.Success && invState is UiState.Success) {
-                    val activeInvoiceIds = invState.data.map { it.id }.toSet()
-                    movState.data.filter { mov ->
-                        mov.id.isNotBlank() &&
-                            mov.id !in autoPurgedMovementIds &&
-                            (
-                                mov.movementType.equals("REVERSAL", ignoreCase = true) ||
-                                    mov.note.contains("Reversed stock", ignoreCase = true) ||
-                                    (mov.referenceInvoiceId.isNotBlank() && mov.referenceInvoiceId !in activeInvoiceIds)
-                                )
-                    }.map { it.id }
-                } else {
-                    emptyList()
+            _profileState.value = UiState.Loading
+            val (settingsRes, configRes, workspacesRes) = coroutineScope {
+                val s = async { repository.fetchAppSubscriptionSettingsOnce() }
+                val c = async { repository.fetchSubscriptionConfigOnce() }
+                val w = async {
+                    if (userEmail.isNotBlank()) {
+                        repository.fetchSharedWorkspacesOnce(userEmail)
+                    } else {
+                        Result.success(emptyList())
+                    }
                 }
-            }.collect { staleIds ->
-                if (staleIds.isNotEmpty()) {
-                    autoPurgedMovementIds.addAll(staleIds)
-                    repository.deleteStockMovements(currentUserId, staleIds)
-                        .onFailure { err ->
-                            Log.w(TAG, "Auto-purge of REVERSAL/orphan stock movements failed", err)
+                Triple(s.await(), c.await(), w.await())
+            }
+            settingsRes.onSuccess { _appSubscriptionSettings.value = it }
+            configRes.onSuccess { _subscriptionConfig.value = it }
+            workspacesRes.onSuccess { _sharedWorkspaces.value = it }
+
+            var profileRes = repository.fetchProfileOnce(currentUserId)
+            val existingProfile = profileRes.getOrNull()
+            if (isWorkspaceOwner && (existingProfile == null || existingProfile.trialStartMillis <= 0L)) {
+                repository.ensureTrialInitialized(currentUserId, _subscriptionConfig.value.freeTrialDays)
+                profileRes = repository.fetchProfileOnce(currentUserId)
+            }
+            profileRes.onSuccess { prof ->
+                _profileState.value = UiState.Success(prof)
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to load business profile", err)
+                _profileState.value = UiState.Error(err.localizedMessage ?: "Failed to load business profile")
+            }
+            _profileLoaded.value = true
+        }
+    }
+
+    private fun observeMembershipGateForSessionLoading() {
+        viewModelScope.launch {
+            membershipAccessState.collect { access ->
+                    when (access) {
+                        is MembershipAccessState.Active -> {
+                            loadActiveWorkspaceSession(force = false)
                         }
+                        is MembershipAccessState.Expired -> {
+                            // Strictly stop serving historical records and clear in-memory caches (never delete cloud data!)
+                            workspaceSessionLoaded = false
+                            workspaceSessionLoading = false
+                            _periodReportsCache.value = emptyMap()
+                            _invoicesState.value = UiState.Success(emptyList())
+                            _inventoryState.value = UiState.Success(emptyList())
+                            _partiesState.value = UiState.Success(emptyList())
+                            _stockMovementsState.value = UiState.Success(emptyList())
+                            _expensesState.value = UiState.Success(emptyList())
+                            _partyPaymentsState.value = UiState.Success(emptyList())
+                            _savedShippingAddresses.value = emptyList()
+                            _savedVehicles.value = emptyList()
+                        }
+                        MembershipAccessState.Checking -> Unit
+                    }
                 }
+        }
+    }
+
+    /**
+     * Loads the active workspace via bounded one-time get() queries ONCE per session and caches in memory.
+     * Guaranteed NEVER to execute when membership is Expired or Checking.
+     */
+    fun loadActiveWorkspaceSession(force: Boolean = false) {
+        if (membershipAccessState.value !is MembershipAccessState.Active) return
+        if (!force && (workspaceSessionLoaded || workspaceSessionLoading)) return
+
+        workspaceSessionLoading = true
+        viewModelScope.launch {
+            if (!workspaceSessionLoaded) {
+                _invoicesState.value = UiState.Loading
+                _inventoryState.value = UiState.Loading
+                _partiesState.value = UiState.Loading
+                _stockMovementsState.value = UiState.Loading
+                _expensesState.value = UiState.Loading
+                _partyPaymentsState.value = UiState.Loading
+            }
+            try {
+                coroutineScope {
+                    val invJob = async { repository.fetchInvoicesOnce(currentUserId) }
+                    val itemJob = async { repository.fetchInventoryOnce(currentUserId) }
+                    val partyJob = async { repository.fetchPartiesOnce(currentUserId) }
+                    val movJob = async { repository.fetchStockMovementsOnce(currentUserId) }
+                    val expJob = async { repository.fetchExpensesOnce(currentUserId) }
+                    val payJob = async { repository.fetchPartyPaymentsOnce(currentUserId) }
+                    val shipJob = async { repository.fetchShippingAddressesOnce(currentUserId) }
+                    val vehJob = async { repository.fetchVehiclesOnce(currentUserId) }
+                    val teamJob = async { repository.fetchTeamMembersOnce(currentUserId) }
+
+                    invJob.await()
+                        .onSuccess { _invoicesState.value = UiState.Success(it) }
+                        .onFailure { _invoicesState.value = UiState.Error(it.localizedMessage ?: "Failed to load invoices") }
+                    itemJob.await()
+                        .onSuccess { _inventoryState.value = UiState.Success(it) }
+                        .onFailure { _inventoryState.value = UiState.Error(it.localizedMessage ?: "Failed to load inventory") }
+                    partyJob.await()
+                        .onSuccess { _partiesState.value = UiState.Success(it) }
+                        .onFailure { _partiesState.value = UiState.Error(it.localizedMessage ?: "Failed to load parties") }
+                    movJob.await()
+                        .onSuccess { _stockMovementsState.value = UiState.Success(it) }
+                        .onFailure { _stockMovementsState.value = UiState.Error(it.localizedMessage ?: "Failed to load stock ledger") }
+                    expJob.await()
+                        .onSuccess { _expensesState.value = UiState.Success(it) }
+                        .onFailure { _expensesState.value = UiState.Error(it.localizedMessage ?: "Failed to load expenses") }
+                    payJob.await()
+                        .onSuccess { _partyPaymentsState.value = UiState.Success(it) }
+                        .onFailure { _partyPaymentsState.value = UiState.Error(it.localizedMessage ?: "Failed to load khata payments") }
+                    shipJob.await().onSuccess { _savedShippingAddresses.value = it }
+                    vehJob.await().onSuccess { _savedVehicles.value = it }
+                    teamJob.await().onSuccess { _teamMembers.value = it }
+                }
+
+                workspaceSessionLoaded = true
+                invalidateReportCache()
+                migrateLegacyPrefsQuickLists()
+                if (isWorkspaceOwner && repository is SyncedBillingDataStore && repository.hasPendingOfflineWrites()) {
+                    autoSyncPendingOfflineData(repository)
+                }
+                runPostLoadAutoSyncOnce()
+            } finally {
+                workspaceSessionLoading = false
             }
         }
     }
 
-    private fun startAutoSyncPartiesFromInvoices() {
+    private fun invalidateReportCache() {
+        _periodReportsCache.value = emptyMap()
+    }
+
+    fun periodCacheKey(filter: ReportDateFilter, customYear: Int, customMonth1Based: Int): String =
+        "${filter.name}_${customYear}_${customMonth1Based}"
+
+    /**
+     * On-demand date-bounded report fetch with session caching.
+     * - Blocked with ZERO Firestore reads when membership is Expired or Checking.
+     * - Returns immediately with ZERO Firestore reads if the period is already cached in memory.
+     * - Fetches only the date-bounded slice (`startMillis..endMillis`) on cache miss.
+     */
+    fun loadPeriodReport(
+        filter: ReportDateFilter,
+        customYear: Int,
+        customMonth1Based: Int,
+        forceRefresh: Boolean = false,
+    ) {
+        if (membershipAccessState.value !is MembershipAccessState.Active) return
+        val key = periodCacheKey(filter, customYear, customMonth1Based)
+        if (!forceRefresh && _periodReportsCache.value.containsKey(key)) return
+
         viewModelScope.launch {
-            combine(invoicesState, partiesState) { invState, partyState ->
-                if (invState is UiState.Success && partyState is UiState.Success) {
-                    val excluded = HashSet<String>(dismissedAutoPartyKeys.size + autoSyncedPartyKeys.size).apply {
-                        addAll(dismissedAutoPartyKeys)
-                        addAll(autoSyncedPartyKeys)
-                    }
-                    PartyAutoSyncHelper.computeMissingParties(
-                        invoices = invState.data,
-                        existingParties = partyState.data,
-                        excludedKeys = excluded,
+            _reportLoading.value = true
+            try {
+                val (startMillis, endMillis, _) = MonthlyReportCalculator.resolveDateRange(
+                    filter = filter,
+                    customYear = customYear,
+                    customMonth1Based = customMonth1Based,
+                )
+                val (boundedInv, boundedExp, boundedPay) = coroutineScope {
+                    val invDef = async { repository.fetchInvoicesInDateRange(currentUserId, startMillis, endMillis) }
+                    val expDef = async { repository.fetchExpensesInDateRange(currentUserId, startMillis, endMillis) }
+                    val payDef = async { repository.fetchPartyPaymentsInDateRange(currentUserId, startMillis, endMillis) }
+                    Triple(
+                        invDef.await().getOrDefault(emptyList()),
+                        expDef.await().getOrDefault(emptyList()),
+                        payDef.await().getOrDefault(emptyList()),
                     )
-                } else {
-                    emptyList()
                 }
-            }.collect { missingParties ->
-                if (missingParties.isNotEmpty()) {
-                    missingParties.forEach { p ->
-                        autoSyncedPartyKeys.addAll(PartyAutoSyncHelper.keysForParty(p.name, p.gstin))
-                    }
-                    repository.savePartiesBatch(currentUserId, missingParties)
-                        .onFailure { err ->
-                            Log.w(TAG, "Auto-sync of billed parties to Customers/Parties failed", err)
-                        }
-                }
+                val sessionInvoices = (_invoicesState.value as? UiState.Success)?.data.orEmpty()
+                val sessionExpenses = (_expensesState.value as? UiState.Success)?.data.orEmpty()
+                val sessionPayments = (_partyPaymentsState.value as? UiState.Success)?.data.orEmpty()
+                val sessionInventory = currentInventoryList()
+
+                val mergedInvoices = LinkedHashMap<String, Invoice>().apply {
+                    sessionInvoices.forEach { put(it.id.ifBlank { "${it.invoiceNumber}_${it.invoiceDate}" }, it) }
+                    boundedInv.forEach { put(it.id.ifBlank { "${it.invoiceNumber}_${it.invoiceDate}" }, it) }
+                }.values.toList()
+
+                val mergedExpenses = LinkedHashMap<String, Expense>().apply {
+                    sessionExpenses.forEach { put(it.id.ifBlank { "${it.title}_${it.date}_${it.amount}" }, it) }
+                    boundedExp.forEach { put(it.id.ifBlank { "${it.title}_${it.date}_${it.amount}" }, it) }
+                }.values.toList()
+
+                val mergedPayments = LinkedHashMap<String, PartyLedgerPayment>().apply {
+                    sessionPayments.forEach { put(it.id.ifBlank { "${it.partyName}_${it.date}_${it.amount}" }, it) }
+                    boundedPay.forEach { put(it.id.ifBlank { "${it.partyName}_${it.date}_${it.amount}" }, it) }
+                }.values.toList()
+
+                val snapshot = MonthlyReportCalculator.calculateMonthlyReport(
+                    invoices = mergedInvoices,
+                    inventory = sessionInventory,
+                    expenses = mergedExpenses,
+                    partyPayments = mergedPayments,
+                    filter = filter,
+                    customYear = customYear,
+                    customMonth1Based = customMonth1Based,
+                )
+                _periodReportsCache.update { it + (key to snapshot) }
+            } finally {
+                _reportLoading.value = false
             }
+        }
+    }
+
+    private fun ensureActiveMembershipForAction(actionLabel: String = "this action"): Boolean {
+        val state = membershipAccessState.value
+        if (state is MembershipAccessState.Active) return true
+        _snackbarMessage.value = if (state is MembershipAccessState.Expired) {
+            "Membership expired. Renew your plan to $actionLabel."
+        } else {
+            "Checking membership status… please wait."
+        }
+        return false
+    }
+
+    private suspend fun refreshProfileOnce() {
+        repository.fetchProfileOnce(currentUserId).onSuccess {
+            _profileState.value = UiState.Success(it)
+            _profileLoaded.value = true
+        }
+    }
+
+    private suspend fun refreshInvoicesOnce() {
+        repository.fetchInvoicesOnce(currentUserId).onSuccess {
+            _invoicesState.value = UiState.Success(it)
+        }
+        invalidateReportCache()
+    }
+
+    private suspend fun refreshInventoryOnce() {
+        repository.fetchInventoryOnce(currentUserId).onSuccess {
+            _inventoryState.value = UiState.Success(it)
+        }
+        invalidateReportCache()
+    }
+
+    private suspend fun refreshStockMovementsOnce() {
+        repository.fetchStockMovementsOnce(currentUserId).onSuccess {
+            _stockMovementsState.value = UiState.Success(it)
+        }
+    }
+
+    private suspend fun refreshPartiesOnce() {
+        repository.fetchPartiesOnce(currentUserId).onSuccess {
+            _partiesState.value = UiState.Success(it)
+        }
+    }
+
+    private suspend fun refreshExpensesOnce() {
+        repository.fetchExpensesOnce(currentUserId).onSuccess {
+            _expensesState.value = UiState.Success(it)
+        }
+        invalidateReportCache()
+    }
+
+    private suspend fun refreshPartyPaymentsOnce() {
+        repository.fetchPartyPaymentsOnce(currentUserId).onSuccess {
+            _partyPaymentsState.value = UiState.Success(it)
+        }
+        invalidateReportCache()
+    }
+
+    private suspend fun refreshShippingAddressesOnce() {
+        repository.fetchShippingAddressesOnce(currentUserId).onSuccess {
+            _savedShippingAddresses.value = it
+        }
+    }
+
+    private suspend fun refreshVehiclesOnce() {
+        repository.fetchVehiclesOnce(currentUserId).onSuccess {
+            _savedVehicles.value = it
+        }
+    }
+
+    private suspend fun refreshTeamMembersOnce() {
+        repository.fetchTeamMembersOnce(currentUserId).onSuccess {
+            _teamMembers.value = it
+        }
+    }
+
+    private suspend fun runPostLoadAutoSyncOnce() {
+        if (membershipAccessState.value !is MembershipAccessState.Active) return
+        val invoices = (_invoicesState.value as? UiState.Success)?.data ?: return
+        val movements = (_stockMovementsState.value as? UiState.Success)?.data.orEmpty()
+        val parties = (_partiesState.value as? UiState.Success)?.data.orEmpty()
+        val inventory = (_inventoryState.value as? UiState.Success)?.data.orEmpty()
+
+        // 1. Purge stale REVERSAL/orphan stock movements once
+        val activeInvoiceIds = invoices.map { it.id }.toSet()
+        val staleIds = movements.filter { mov ->
+            mov.id.isNotBlank() &&
+                mov.id !in autoPurgedMovementIds &&
+                (
+                    mov.movementType.equals("REVERSAL", ignoreCase = true) ||
+                        mov.note.contains("Reversed stock", ignoreCase = true) ||
+                        (mov.referenceInvoiceId.isNotBlank() && mov.referenceInvoiceId !in activeInvoiceIds)
+                    )
+        }.map { it.id }
+        if (staleIds.isNotEmpty()) {
+            autoPurgedMovementIds.addAll(staleIds)
+            repository.deleteStockMovements(currentUserId, staleIds)
+                .onSuccess { refreshStockMovementsOnce() }
+                .onFailure { err -> Log.w(TAG, "Auto-purge of REVERSAL/orphan stock movements failed", err) }
+        }
+
+        // 2. Auto-sync missing parties from existing invoices once
+        val excludedParties = HashSet<String>(dismissedAutoPartyKeys.size + autoSyncedPartyKeys.size).apply {
+            addAll(dismissedAutoPartyKeys)
+            addAll(autoSyncedPartyKeys)
+        }
+        val missingParties = PartyAutoSyncHelper.computeMissingParties(
+            invoices = invoices,
+            existingParties = parties,
+            excludedKeys = excludedParties,
+        )
+        if (missingParties.isNotEmpty()) {
+            missingParties.forEach { p ->
+                autoSyncedPartyKeys.addAll(PartyAutoSyncHelper.keysForParty(p.name, p.gstin))
+            }
+            repository.savePartiesBatch(currentUserId, missingParties)
+                .onSuccess { refreshPartiesOnce() }
+                .onFailure { err -> Log.w(TAG, "Auto-sync of billed parties to Customers/Parties failed", err) }
+        }
+
+        // 3. Auto-sync missing items from existing invoices once
+        val excludedItems = HashSet<String>(dismissedAutoItemKeys.size + autoSyncedItemKeys.size).apply {
+            addAll(dismissedAutoItemKeys)
+            addAll(autoSyncedItemKeys)
+        }
+        val missingItems = InventoryItemAutoSyncHelper.computeMissingItems(
+            invoices = invoices,
+            existingItems = inventory,
+            excludedKeys = excludedItems,
+        )
+        if (missingItems.isNotEmpty()) {
+            missingItems.forEach { item ->
+                InventoryItemAutoSyncHelper.keyForItem(item.name)?.let { autoSyncedItemKeys.add(it) }
+            }
+            repository.saveInventoryItemsBatch(currentUserId, missingItems)
+                .onSuccess { refreshInventoryOnce() }
+                .onFailure { err -> Log.w(TAG, "Auto-sync of billed items to Inventory failed", err) }
         }
     }
 
@@ -393,7 +677,36 @@ class KhataBillViewModel(
         }
     }
 
+    private fun readDismissedAutoItemKeys(): MutableSet<String> {
+        val stored = prefs?.getStringSet("${KEY_DISMISSED_AUTO_ITEMS_PREFIX}$currentUserId", null)
+        return stored?.toMutableSet() ?: mutableSetOf()
+    }
+
+    private fun persistDismissedAutoItemKeys() {
+        prefs?.edit()
+            ?.putStringSet(
+                "${KEY_DISMISSED_AUTO_ITEMS_PREFIX}$currentUserId",
+                HashSet(dismissedAutoItemKeys),
+            )
+            ?.apply()
+    }
+
+    private fun dismissAutoItemKeys(keys: Set<String>) {
+        if (keys.isEmpty()) return
+        if (dismissedAutoItemKeys.addAll(keys)) {
+            persistDismissedAutoItemKeys()
+        }
+    }
+
+    private fun unDismissAutoItemKeys(keys: Set<String>) {
+        if (keys.isEmpty()) return
+        if (dismissedAutoItemKeys.removeAll(keys)) {
+            persistDismissedAutoItemKeys()
+        }
+    }
+
     private fun migrateLegacyPrefsQuickLists() {
+        if (membershipAccessState.value !is MembershipAccessState.Active) return
         val legacyShipping = readLegacyShippingAddressesFromPrefs()
         val legacyVehicles = readLegacyVehiclesFromPrefs()
         if (legacyShipping.isEmpty() && legacyVehicles.isEmpty()) return
@@ -414,15 +727,18 @@ class KhataBillViewModel(
                     ?.remove(KEY_SAVED_SHIPPING_ADDRESSES)
                     ?.remove(KEY_SAVED_VEHICLES)
                     ?.apply()
+                refreshShippingAddressesOnce()
+                refreshVehiclesOnce()
             }
         }
     }
 
     private suspend fun autoSyncPendingOfflineData(syncedStore: SyncedBillingDataStore) {
-        val loadedProfile = (profileState.first { it !is UiState.Loading } as? UiState.Success)?.data
-        val loadedInvoices = (invoicesState.first { it !is UiState.Loading } as? UiState.Success)?.data ?: emptyList()
-        val loadedParties = (partiesState.first { it !is UiState.Loading } as? UiState.Success)?.data ?: emptyList()
-        val loadedInventory = (inventoryState.first { it !is UiState.Loading } as? UiState.Success)?.data ?: emptyList()
+        if (membershipAccessState.value !is MembershipAccessState.Active) return
+        val loadedProfile = (profileState.value as? UiState.Success)?.data
+        val loadedInvoices = (invoicesState.value as? UiState.Success)?.data ?: emptyList()
+        val loadedParties = (partiesState.value as? UiState.Success)?.data ?: emptyList()
+        val loadedInventory = (inventoryState.value as? UiState.Success)?.data ?: emptyList()
         syncedStore.syncLocalOfflineDataToCloud(
             userId = currentUserId,
             existingProfile = loadedProfile,
@@ -432,6 +748,7 @@ class KhataBillViewModel(
             onlyIfPending = true,
         ).onSuccess { summary ->
             if (summary != null && (summary.restoredInvoices > 0 || summary.restoredParties > 0 || summary.restoredInventory > 0)) {
+                loadActiveWorkspaceSession(force = true)
                 _snackbarMessage.value =
                     "Cloud Sync complete: ${summary.restoredInvoices} bills, ${summary.restoredParties} parties synced"
             }
@@ -441,6 +758,7 @@ class KhataBillViewModel(
     }
 
     fun syncLocalDataToCloud() {
+        if (!ensureActiveMembershipForAction("sync data to cloud")) return
         val syncedStore = repository as? SyncedBillingDataStore ?: run {
             _snackbarMessage.value = "Sign in with Google to sync local data to cloud."
             return
@@ -461,6 +779,9 @@ class KhataBillViewModel(
             )
             _busy.value = false
             result.onSuccess { summary ->
+                if (summary != null) {
+                    loadActiveWorkspaceSession(force = true)
+                }
                 _snackbarMessage.value = if (summary != null) {
                     "Synced to Cloud! ${summary.restoredInvoices} bills, ${summary.restoredParties} parties, ${summary.restoredInventory} stock items"
                 } else {
@@ -589,6 +910,7 @@ class KhataBillViewModel(
             val result = repository.saveProfile(currentUserId, profile.copy(companyName = safeCompanyName))
             _busy.value = false
             result.onSuccess {
+                refreshProfileOnce()
                 _snackbarMessage.value = "Business profile saved"
                 onDone()
             }.onFailure { err ->
@@ -610,6 +932,7 @@ class KhataBillViewModel(
             val result = repository.saveProfile(currentUserId, updated)
             _busy.value = false
             result.onSuccess {
+                refreshProfileOnce()
                 _snackbarMessage.value = "${template.displayName} invoice template applied!"
                 onDone()
             }.onFailure { err ->
@@ -621,12 +944,14 @@ class KhataBillViewModel(
     // --- PARTY ACTIONS ---
 
     fun saveParty(party: Party, onDone: () -> Unit = {}) {
+        if (!ensureActiveMembershipForAction("save customers or parties")) return
         viewModelScope.launch {
             _busy.value = true
             unDismissAutoPartyKeys(PartyAutoSyncHelper.keysForParty(party.name, party.gstin))
             val result = repository.saveParty(currentUserId, party)
             _busy.value = false
             result.onSuccess {
+                refreshPartiesOnce()
                 _snackbarMessage.value = "Party saved"
                 onDone()
             }.onFailure { err ->
@@ -636,16 +961,17 @@ class KhataBillViewModel(
     }
 
     fun deleteParty(partyId: String) {
+        if (!ensureActiveMembershipForAction("delete parties")) return
         viewModelScope.launch {
             val targetParty = (partiesState.value as? UiState.Success)?.data
                 ?.firstOrNull { it.id == partyId }
             val targetKeys = targetParty?.let {
                 PartyAutoSyncHelper.keysForParty(it.name, it.gstin)
             }.orEmpty()
-            // Dismiss before deleting so Firestore's optimistic snapshot never re-adds from old bills
             dismissAutoPartyKeys(targetKeys)
             val result = repository.deleteParty(currentUserId, partyId)
             result.onSuccess {
+                refreshPartiesOnce()
                 _snackbarMessage.value = "Party deleted"
             }.onFailure { err ->
                 unDismissAutoPartyKeys(targetKeys)
@@ -657,6 +983,7 @@ class KhataBillViewModel(
     // --- SAVED SHIPPING ADDRESSES & VEHICLES (GADI) ---
 
     fun saveShippingAddress(shipping: SavedShippingAddress, showToast: Boolean = true) {
+        if (!ensureActiveMembershipForAction("save shipping addresses")) return
         val cleanName = shipping.name.trim().take(150)
         val cleanAddress = shipping.address.trim().take(300)
         val cleanState = shipping.state.trim().take(100)
@@ -668,6 +995,7 @@ class KhataBillViewModel(
                 shipping.copy(name = cleanName, address = cleanAddress, state = cleanState),
             )
             result.onSuccess {
+                refreshShippingAddressesOnce()
                 if (showToast) {
                     _snackbarMessage.value = "Shipping address saved"
                 }
@@ -680,9 +1008,11 @@ class KhataBillViewModel(
     }
 
     fun deleteShippingAddress(id: String) {
+        if (!ensureActiveMembershipForAction("delete shipping addresses")) return
         viewModelScope.launch {
             val result = repository.deleteShippingAddress(currentUserId, id)
             result.onSuccess {
+                refreshShippingAddressesOnce()
                 _snackbarMessage.value = "Shipping address removed"
             }.onFailure { err ->
                 _snackbarMessage.value = err.localizedMessage ?: "Failed to delete shipping address"
@@ -691,6 +1021,7 @@ class KhataBillViewModel(
     }
 
     fun saveVehicle(vehicle: SavedVehicle, showToast: Boolean = true) {
+        if (!ensureActiveMembershipForAction("save vehicle records")) return
         val cleanNo = vehicle.vehicleNumber.trim().uppercase(Locale.US).replace(" ", "").take(40)
         val cleanNote = vehicle.driverOrNote.trim().take(100)
         if (cleanNo.isBlank()) return
@@ -701,6 +1032,7 @@ class KhataBillViewModel(
                 vehicle.copy(vehicleNumber = cleanNo, driverOrNote = cleanNote),
             )
             result.onSuccess {
+                refreshVehiclesOnce()
                 if (showToast) {
                     _snackbarMessage.value = "Gadi $cleanNo saved"
                 }
@@ -713,9 +1045,11 @@ class KhataBillViewModel(
     }
 
     fun deleteVehicle(id: String) {
+        if (!ensureActiveMembershipForAction("delete vehicle records")) return
         viewModelScope.launch {
             val result = repository.deleteVehicle(currentUserId, id)
             result.onSuccess {
+                refreshVehiclesOnce()
                 _snackbarMessage.value = "Gadi removed"
             }.onFailure { err ->
                 _snackbarMessage.value = err.localizedMessage ?: "Failed to remove Gadi"
@@ -772,11 +1106,14 @@ class KhataBillViewModel(
     // --- INVENTORY ACTIONS ---
 
     fun saveInventoryItem(item: InventoryItem, onDone: () -> Unit = {}) {
+        if (!ensureActiveMembershipForAction("edit inventory")) return
         viewModelScope.launch {
             _busy.value = true
+            InventoryItemAutoSyncHelper.keyForItem(item.name)?.let { unDismissAutoItemKeys(setOf(it)) }
             val result = repository.saveInventoryItem(currentUserId, item)
             _busy.value = false
             result.onSuccess {
+                refreshInventoryOnce()
                 _snackbarMessage.value = if (item.id.isBlank()) "Item added to inventory" else "Inventory item updated"
                 onDone()
             }.onFailure { err ->
@@ -786,11 +1123,14 @@ class KhataBillViewModel(
     }
 
     fun adjustStock(item: InventoryItem, deltaQty: Double, note: String, onDone: () -> Unit = {}) {
+        if (!ensureActiveMembershipForAction("adjust stock")) return
         viewModelScope.launch {
             _busy.value = true
             val result = repository.adjustStockManually(currentUserId, item, deltaQty, note)
             _busy.value = false
             result.onSuccess {
+                refreshInventoryOnce()
+                refreshStockMovementsOnce()
                 _snackbarMessage.value = "Stock updated for ${item.name}"
                 onDone()
             }.onFailure { err ->
@@ -799,22 +1139,163 @@ class KhataBillViewModel(
         }
     }
 
-    fun deleteInventoryItem(itemId: String) {
+    fun quickStockIn(
+        item: InventoryItem,
+        addQty: Double,
+        purchaseCost: Double?,
+        supplierOrNote: String,
+        onDone: () -> Unit = {},
+    ) {
+        if (!ensureActiveMembershipForAction("record stock-in")) return
         viewModelScope.launch {
+            _busy.value = true
+            val result = repository.quickStockIn(
+                userId = currentUserId,
+                item = item,
+                addQty = addQty,
+                purchaseCost = purchaseCost,
+                supplierOrNote = supplierOrNote,
+            )
+            _busy.value = false
+            result.onSuccess {
+                refreshInventoryOnce()
+                refreshStockMovementsOnce()
+                val qtyStr = IndianGstCalculator.formatQty(addQty)
+                _snackbarMessage.value = "Added +$qtyStr ${item.unit} to ${item.name}"
+                onDone()
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Failed to record stock-in"
+            }
+        }
+    }
+
+    // --- OPERATING EXPENSES ACTIONS ---
+
+    fun saveExpense(expense: Expense, onDone: () -> Unit = {}) {
+        if (!ensureActiveMembershipForAction("save expenses")) return
+        viewModelScope.launch {
+            _busy.value = true
+            val result = repository.saveExpense(currentUserId, expense)
+            _busy.value = false
+            result.onSuccess {
+                refreshExpensesOnce()
+                _snackbarMessage.value = if (expense.id.isBlank()) "Expense added" else "Expense updated"
+                onDone()
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Failed to save expense"
+            }
+        }
+    }
+
+    fun deleteExpense(expenseId: String) {
+        if (!ensureActiveMembershipForAction("delete expenses")) return
+        viewModelScope.launch {
+            val result = repository.deleteExpense(currentUserId, expenseId)
+            result.onSuccess {
+                refreshExpensesOnce()
+                _snackbarMessage.value = "Expense deleted"
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Failed to delete expense"
+            }
+        }
+    }
+
+    // --- CUSTOMER / SUPPLIER KHATA (LEDGER PAYMENT) ACTIONS ---
+
+    fun savePartyPayment(
+        payment: PartyLedgerPayment,
+        linkedInvoice: Invoice? = null,
+        onDone: () -> Unit = {},
+    ) {
+        if (!ensureActiveMembershipForAction("record khata payments")) return
+        viewModelScope.launch {
+            _busy.value = true
+            val resolvedPayment = if (linkedInvoice != null && payment.referenceInvoiceId.isBlank()) {
+                payment.copy(
+                    referenceInvoiceId = linkedInvoice.id,
+                    referenceInvoiceNo = linkedInvoice.invoiceNumber,
+                )
+            } else {
+                payment
+            }
+            val result = repository.savePartyPayment(currentUserId, resolvedPayment)
+            var updatedInvoice = false
+            if (result.isSuccess && linkedInvoice != null && linkedInvoice.id.isNotBlank()) {
+                val existingPaymentsForInvoice = (partyPaymentsState.value as? UiState.Success)?.data
+                    .orEmpty()
+                    .filter { it.referenceInvoiceId == linkedInvoice.id && it.id != resolvedPayment.id }
+                    .sumOf { it.amount }
+                val totalPaidAfter = IndianGstCalculator.round2(existingPaymentsForInvoice + resolvedPayment.amount)
+                val targetStatus = if (totalPaidAfter + 0.01 >= linkedInvoice.grandTotal) {
+                    PaymentStatus.PAID
+                } else {
+                    PaymentStatus.PARTIAL
+                }
+                repository.updateInvoicePaymentStatus(
+                    userId = currentUserId,
+                    invoiceId = linkedInvoice.id,
+                    status = targetStatus,
+                    paymentMode = resolvedPayment.paymentMode,
+                )
+                updatedInvoice = true
+            }
+            _busy.value = false
+            result.onSuccess {
+                refreshPartyPaymentsOnce()
+                if (updatedInvoice) refreshInvoicesOnce()
+                val label = if (LedgerDirection.fromRaw(resolvedPayment.direction) == LedgerDirection.RECEIVED) {
+                    "Payment received"
+                } else {
+                    "Payment recorded"
+                }
+                _snackbarMessage.value = "$label (₹${IndianGstCalculator.formatIndianCurrency(resolvedPayment.amount)})"
+                onDone()
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Failed to record khata payment"
+            }
+        }
+    }
+
+    fun deletePartyPayment(paymentId: String) {
+        if (!ensureActiveMembershipForAction("delete ledger payments")) return
+        viewModelScope.launch {
+            val result = repository.deletePartyPayment(currentUserId, paymentId)
+            result.onSuccess {
+                refreshPartyPaymentsOnce()
+                _snackbarMessage.value = "Ledger payment deleted"
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Failed to delete payment"
+            }
+        }
+    }
+
+    fun deleteInventoryItem(itemId: String) {
+        if (!ensureActiveMembershipForAction("delete inventory items")) return
+        viewModelScope.launch {
+            val targetItem = (inventoryState.value as? UiState.Success)?.data
+                ?.firstOrNull { it.id == itemId }
+            val targetKeys = targetItem?.let {
+                InventoryItemAutoSyncHelper.keyForItem(it.name)?.let { k -> setOf(k) }
+            }.orEmpty()
+            dismissAutoItemKeys(targetKeys)
             val result = repository.deleteInventoryItem(currentUserId, itemId)
             result.onSuccess {
+                refreshInventoryOnce()
                 _snackbarMessage.value = "Inventory item deleted"
             }.onFailure { err ->
+                unDismissAutoItemKeys(targetKeys)
                 _snackbarMessage.value = err.localizedMessage ?: "Failed to delete item"
             }
         }
     }
 
     fun deleteStockMovement(movementId: String) {
+        if (!ensureActiveMembershipForAction("delete stock ledger entries")) return
         if (movementId.isBlank()) return
         viewModelScope.launch {
             val result = repository.deleteStockMovements(currentUserId, listOf(movementId))
             result.onSuccess {
+                refreshStockMovementsOnce()
                 _snackbarMessage.value = "Ledger entry permanently deleted"
             }.onFailure { err ->
                 _snackbarMessage.value = err.localizedMessage ?: "Failed to delete ledger entry"
@@ -823,6 +1304,7 @@ class KhataBillViewModel(
     }
 
     fun clearAllStockMovements() {
+        if (!ensureActiveMembershipForAction("clear stock ledger")) return
         val loaded = (stockMovementsState.value as? UiState.Success)?.data ?: return
         val ids = loaded.map { it.id }.filter { it.isNotBlank() }
         if (ids.isEmpty()) return
@@ -831,6 +1313,7 @@ class KhataBillViewModel(
             val result = repository.deleteStockMovements(currentUserId, ids)
             _busy.value = false
             result.onSuccess { count ->
+                refreshStockMovementsOnce()
                 _snackbarMessage.value = "Cleared $count stock ledger entr${if (count == 1) "y" else "ies"} permanently"
             }.onFailure { err ->
                 _snackbarMessage.value = err.localizedMessage ?: "Failed to clear stock ledger"
@@ -845,6 +1328,7 @@ class KhataBillViewModel(
         autoUpdateStock: Boolean = true,
         onSaved: (Invoice) -> Unit = {},
     ) {
+        if (!ensureActiveMembershipForAction("create or edit bills")) return
         val currentInvoices = (invoicesState.value as? UiState.Success)?.data ?: emptyList()
         if (IndianGstCalculator.isDuplicateInvoiceNumber(
                 candidate = invoice.invoiceNumber,
@@ -858,6 +1342,10 @@ class KhataBillViewModel(
 
         viewModelScope.launch {
             _busy.value = true
+            val invoiceItemKeys = InventoryItemAutoSyncHelper.keysForInvoiceItems(listOf(invoice))
+            if (autoUpdateStock) {
+                autoSyncedItemKeys.addAll(invoiceItemKeys)
+            }
             val result = repository.saveInvoiceWithAutoStock(
                 userId = currentUserId,
                 rawInvoice = invoice,
@@ -882,6 +1370,27 @@ class KhataBillViewModel(
                             Log.w(TAG, "Auto-save party from invoice failed", err)
                         }
                 }
+                val savedItemKeys = InventoryItemAutoSyncHelper.keysForInvoiceItems(listOf(saved))
+                unDismissAutoItemKeys(savedItemKeys)
+                val itemUpserts = InventoryItemAutoSyncHelper.computeItemUpsertsForBatch(
+                    invoices = listOf(saved),
+                    existingItems = currentInventoryList(),
+                    allowCreateNew = !saved.stockUpdated,
+                )
+                if (itemUpserts.isNotEmpty()) {
+                    autoSyncedItemKeys.addAll(savedItemKeys)
+                    repository.saveInventoryItemsBatch(currentUserId, itemUpserts)
+                        .onFailure { err ->
+                            Log.w(TAG, "Auto-save items from invoice failed", err)
+                        }
+                }
+                refreshInvoicesOnce()
+                if (invoice.id.isBlank()) refreshProfileOnce()
+                if (autoUpdateStock || itemUpserts.isNotEmpty()) {
+                    refreshInventoryOnce()
+                    refreshStockMovementsOnce()
+                }
+                if (partyUpsert != null) refreshPartiesOnce()
                 _snackbarMessage.value = if (autoUpdateStock) {
                     "Bill #${saved.invoiceNumber} saved & stock updated"
                 } else {
@@ -895,9 +1404,11 @@ class KhataBillViewModel(
     }
 
     fun updatePaymentStatus(invoiceId: String, status: PaymentStatus, paymentMode: String) {
+        if (!ensureActiveMembershipForAction("update payment status")) return
         viewModelScope.launch {
             val result = repository.updateInvoicePaymentStatus(currentUserId, invoiceId, status, paymentMode)
             result.onSuccess {
+                refreshInvoicesOnce()
                 _snackbarMessage.value = "Marked as ${status.name}"
             }.onFailure { err ->
                 _snackbarMessage.value = err.localizedMessage ?: "Failed to update payment status"
@@ -913,6 +1424,7 @@ class KhataBillViewModel(
     }
 
     fun deleteInvoice(invoice: Invoice, onDeleted: () -> Unit = {}) {
+        if (!ensureActiveMembershipForAction("delete bills")) return
         viewModelScope.launch {
             _busy.value = true
             val result = repository.deleteInvoicesWithStockReversal(
@@ -923,6 +1435,11 @@ class KhataBillViewModel(
             )
             _busy.value = false
             result.onSuccess {
+                refreshInvoicesOnce()
+                if (invoice.stockUpdated) {
+                    refreshInventoryOnce()
+                    refreshStockMovementsOnce()
+                }
                 _snackbarMessage.value = if (invoice.stockUpdated) {
                     "Bill #${invoice.invoiceNumber} permanently deleted & stock reversed"
                 } else {
@@ -936,6 +1453,7 @@ class KhataBillViewModel(
     }
 
     fun deleteInvoices(invoices: List<Invoice>, onDeleted: () -> Unit = {}) {
+        if (!ensureActiveMembershipForAction("delete bills")) return
         if (invoices.isEmpty()) return
         viewModelScope.launch {
             _busy.value = true
@@ -948,6 +1466,9 @@ class KhataBillViewModel(
             )
             _busy.value = false
             result.onSuccess { deletedCount ->
+                refreshInvoicesOnce()
+                refreshInventoryOnce()
+                refreshStockMovementsOnce()
                 _snackbarMessage.value = "Permanently deleted $deletedCount selected bill(s)"
                 if (deletedCount > 0) {
                     onDeleted()
@@ -1008,6 +1529,7 @@ class KhataBillViewModel(
     }
 
     fun restoreBackupFromUri(context: Context, uri: Uri) {
+        if (!ensureActiveMembershipForAction("restore backups")) return
         viewModelScope.launch {
             _busy.value = true
             val sellerState = currentSellerState()
@@ -1053,6 +1575,25 @@ class KhataBillViewModel(
                             Log.w(TAG, "Auto-save parties from backup invoices failed", err)
                         }
                 }
+                val restoredItemKeys = InventoryItemAutoSyncHelper.keysForInvoiceItems(bundle.invoices)
+                unDismissAutoItemKeys(restoredItemKeys)
+                autoSyncedItemKeys.removeAll(restoredItemKeys)
+                val knownItems = existingInventory + bundle.inventory
+                val missingItemsFromBackupBills = InventoryItemAutoSyncHelper.computeMissingItems(
+                    invoices = bundle.invoices,
+                    existingItems = knownItems,
+                )
+                if (missingItemsFromBackupBills.isNotEmpty()) {
+                    missingItemsFromBackupBills.forEach { item ->
+                        InventoryItemAutoSyncHelper.keyForItem(item.name)?.let { autoSyncedItemKeys.add(it) }
+                    }
+                    repository.saveInventoryItemsBatch(currentUserId, missingItemsFromBackupBills)
+                        .onFailure { err ->
+                            Log.w(TAG, "Auto-save items from backup invoices failed", err)
+                        }
+                }
+                refreshProfileOnce()
+                loadActiveWorkspaceSession(force = true)
                 _snackbarMessage.value =
                     "Backup Restored Successfully! ${summary.restoredInvoices} bills, ${summary.restoredParties} parties, ${summary.restoredInventory} items (Next #${summary.nextInvoiceNumber})"
             }.onFailure { err ->
@@ -1288,6 +1829,7 @@ class KhataBillViewModel(
     }
 
     fun commitBulkImport(onComplete: () -> Unit = {}) {
+        if (!ensureActiveMembershipForAction("import bills")) return
         val state = _bulkState.value
         val selectedInvoices = state.queue.filter { it.selected }.map { it.invoice }
         if (selectedInvoices.isEmpty()) {
@@ -1301,6 +1843,11 @@ class KhataBillViewModel(
                     progressMessage = "Importing ${selectedInvoices.size} bills & updating stock...",
                     errorMessage = null,
                 )
+            }
+            val bulkItemKeys = InventoryItemAutoSyncHelper.keysForInvoiceItems(selectedInvoices)
+            val bulkAutoCreatesItems = state.autoUpdateStock && state.autoCreateMissingItems
+            if (bulkAutoCreatesItems) {
+                autoSyncedItemKeys.addAll(bulkItemKeys)
             }
             val result = repository.bulkImportInvoices(
                 userId = currentUserId,
@@ -1328,6 +1875,23 @@ class KhataBillViewModel(
                             Log.w(TAG, "Auto-save parties from bulk import failed", err)
                         }
                 }
+                unDismissAutoItemKeys(bulkItemKeys)
+                val itemsToUpsert = InventoryItemAutoSyncHelper.computeItemUpsertsForBatch(
+                    invoices = selectedInvoices,
+                    existingItems = currentInventoryList(),
+                    allowCreateNew = !bulkAutoCreatesItems,
+                )
+                if (itemsToUpsert.isNotEmpty()) {
+                    autoSyncedItemKeys.addAll(bulkItemKeys)
+                    repository.saveInventoryItemsBatch(currentUserId, itemsToUpsert)
+                        .onFailure { err ->
+                            Log.w(TAG, "Auto-save items from bulk import failed", err)
+                        }
+                }
+                refreshInvoicesOnce()
+                refreshInventoryOnce()
+                refreshStockMovementsOnce()
+                refreshPartiesOnce()
                 _bulkState.update {
                     it.copy(
                         processing = false,
@@ -1365,6 +1929,7 @@ class KhataBillViewModel(
             val res = repository.updateAccountMode(currentUserId, mode)
             _busy.value = false
             res.onSuccess {
+                refreshProfileOnce()
                 _snackbarMessage.value = "Switched plan mode to ${mode.displayName}"
             }.onFailure { err ->
                 _snackbarMessage.value = err.localizedMessage ?: "Failed to update account mode"
@@ -1378,6 +1943,7 @@ class KhataBillViewModel(
             val res = repository.saveSubscriptionConfig(config)
             _busy.value = false
             res.onSuccess {
+                repository.fetchSubscriptionConfigOnce().onSuccess { _subscriptionConfig.value = it }
                 _snackbarMessage.value = "Plan fees, ${config.freeTrialDays}-day trial & PhonePe AutoPay setup saved!"
             }.onFailure { err ->
                 _snackbarMessage.value = err.localizedMessage ?: "Failed to save fee & PhonePe setup"
@@ -1422,6 +1988,7 @@ class KhataBillViewModel(
             )
             _busy.value = false
             res.onSuccess {
+                refreshTeamMembersOnce()
                 _snackbarMessage.value = "Team member \"$name\" added! They can now sign in with Google & switch to your firm."
             }.onFailure { err ->
                 _snackbarMessage.value = err.localizedMessage ?: "Failed to add team member"
@@ -1483,6 +2050,7 @@ class KhataBillViewModel(
             )
             _busy.value = false
             res.onSuccess {
+                refreshProfileOnce()
                 _snackbarMessage.value = "Business profile saved! ($trimmedFirm • $formattedMobile)"
             }.onFailure { err ->
                 _snackbarMessage.value = err.localizedMessage ?: "Failed to save business profile"
@@ -1500,6 +2068,7 @@ class KhataBillViewModel(
             val res = repository.saveAppSubscriptionSettings(settings)
             _busy.value = false
             res.onSuccess {
+                repository.fetchAppSubscriptionSettingsOnce().onSuccess { _appSubscriptionSettings.value = it }
                 _snackbarMessage.value = "Live Offer & Plan settings updated for all users!"
             }.onFailure { err ->
                 _snackbarMessage.value = err.localizedMessage ?: "Failed to update live settings"
@@ -1533,6 +2102,7 @@ class KhataBillViewModel(
         if (isWorkspaceOwner) {
             viewModelScope.launch {
                 repository.updateAccountMode(currentUserId, targetMode)
+                refreshProfileOnce()
             }
         }
         _snackbarMessage.value =
@@ -1545,6 +2115,7 @@ class KhataBillViewModel(
         if (isWorkspaceOwner) {
             viewModelScope.launch {
                 repository.updateAccountMode(currentUserId, AccountMode.SINGLE_USER)
+                refreshProfileOnce()
             }
         }
         _snackbarMessage.value = "Reset to Free Plan (1 User limit)."
@@ -1560,7 +2131,6 @@ class KhataBillViewModel(
                     ?: "Could not delete cloud account data. Please check your connection and try again."
                 return@launch
             }
-            // Also delete the Firebase Auth account if recent login permits; otherwise sign out cleanly
             runCatching {
                 Firebase.auth.currentUser?.delete()?.await()
             }
@@ -1579,6 +2149,7 @@ class KhataBillViewModel(
             val res = repository.deleteTeamMember(currentUserId, member)
             _busy.value = false
             res.onSuccess {
+                refreshTeamMembersOnce()
                 _snackbarMessage.value = "Removed ${member.name} from team workspace"
             }.onFailure { err ->
                 _snackbarMessage.value = err.localizedMessage ?: "Failed to remove team member"
@@ -1636,6 +2207,7 @@ class KhataBillViewModel(
             )
             _busy.value = false
             res.onSuccess {
+                refreshProfileOnce()
                 _snackbarMessage.value = "PhonePe Monthly AutoPay mandate submitted! Status: Pending verification."
             }.onFailure { err ->
                 _snackbarMessage.value = err.localizedMessage ?: "Failed to submit PhonePe mandate"
@@ -1673,23 +2245,6 @@ class KhataBillViewModel(
         }.getOrNull() ?: fallback
     }
 
-    private fun <T> Flow<T>.toUiState(defaultError: String): StateFlow<UiState<T>> =
-        this.map<T, UiState<T>> { UiState.Success(it) }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                Log.w(TAG, defaultError, rootError)
-                emit(UiState.Error(rootError.message ?: defaultError))
-            }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                initialValue = UiState.Loading,
-            )
-
     private companion object {
         const val TAG = "KhataBillVM"
         const val STOP_TIMEOUT_MILLIS = 5000L
@@ -1698,5 +2253,6 @@ class KhataBillViewModel(
         const val KEY_SAVED_SHIPPING_ADDRESSES = "saved_shipping_addresses_json"
         const val KEY_SAVED_VEHICLES = "saved_vehicles_json"
         const val KEY_DISMISSED_AUTO_PARTIES_PREFIX = "dismissed_auto_parties_"
+        const val KEY_DISMISSED_AUTO_ITEMS_PREFIX = "dismissed_auto_items_"
     }
 }

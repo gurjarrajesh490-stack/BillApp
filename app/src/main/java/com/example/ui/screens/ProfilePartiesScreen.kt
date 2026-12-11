@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.WorkspacePremium
@@ -109,9 +110,12 @@ import com.example.model.TeamMember
 import com.example.model.TeamRole
 import com.example.model.UiState
 import com.example.model.WorkspaceLink
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.security.AppSecurityManager
 import com.example.ui.components.CompleteBusinessProfileCard
 import com.example.ui.components.GoogleProfileAvatar
 import com.example.ui.components.MultiUserSubscriptionSection
+import com.example.ui.components.SecuritySettingsSection
 import com.example.ui.components.StaffMultiUserManagementSection
 import com.example.ui.components.formatPlanExpirySummary
 import kotlinx.coroutines.launch
@@ -120,6 +124,7 @@ import java.io.ByteArrayOutputStream
 private enum class SettingsSection(val title: String) {
     MENU("Settings"),
     PROFILE("Business Profile (व्यापार प्रोफ़ाइल)"),
+    SECURITY("Security & App Lock (सुरक्षा)"),
     VISITING_CARD("Visiting Card (विज़िटिंग कार्ड)"),
     PLAN("My Plan & Upgrade (मेरा प्लान)"),
     STAFF("Multi-User Staff Login (स्टाफ)"),
@@ -479,6 +484,25 @@ fun ProfilePartiesScreen(
                         } ?: "Edit Firm Name, GSTIN, Address, Bank, Jurisdiction & Templates",
                         onClick = { activeSection = SettingsSection.PROFILE },
                         testTag = "settings_tab_profile",
+                    )
+
+                    // 1B. Security & App Lock Tab
+                    val securityState by remember(context) {
+                        AppSecurityManager.getInstance(context)
+                    }.state.collectAsStateWithLifecycle()
+                    SettingsMenuTile(
+                        icon = Icons.Filled.Shield,
+                        iconTint = MaterialTheme.colorScheme.tertiary,
+                        iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                        title = "Security & App Lock (सुरक्षा)",
+                        subtitle = buildString {
+                            append("Shield ${securityState.securityScore}% • ")
+                            append(if (securityState.pinEnabled) "PIN Lock ON" else "Set App PIN")
+                            append(" • ")
+                            append(if (securityState.screenProtectionEnabled) "Screen Shield ON" else "Encrypted Vault")
+                        },
+                        onClick = { activeSection = SettingsSection.SECURITY },
+                        testTag = "settings_tab_security",
                     )
 
                     // 2. Visiting Card Tab (10 Simple Non-GST Business Card Designs)
@@ -1146,6 +1170,10 @@ fun ProfilePartiesScreen(
                         }
                     }
                 }
+            }
+
+            SettingsSection.SECURITY -> {
+                SecuritySettingsSection(onShowMessage = onShowMessage)
             }
         }
     }

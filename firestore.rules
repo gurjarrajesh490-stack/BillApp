@@ -76,42 +76,29 @@ service cloud.firestore {
         data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 150 &&
         data.state is string && data.state.size() >= 1 && data.state.size() <= 100 &&
         data.nextInvoiceNumber is int && data.nextInvoiceNumber >= 1 && data.nextInvoiceNumber <= 99999999 &&
-        isOptStr(data, 'address', 400) &&
-        isOptStr(data, 'city', 100) &&
-        isOptStr(data, 'email', 150) &&
-        isOptStr(data, 'gstin', 20) &&
-        isOptStr(data, 'mobile', 30) &&
-        isOptStr(data, 'bankName', 150) &&
-        isOptStr(data, 'accountNo', 50) &&
-        isOptStr(data, 'ifscCode', 20) &&
-        isOptStr(data, 'panNo', 20) &&
-        isOptStr(data, 'declaration', 500) &&
-        isOptStr(data, 'jurisdiction', 120) &&
-        isOptStr(data, 'signatoryName', 100) &&
-        isOptStr(data, 'invoicePrefix', 20) &&
-        isOptStr(data, 'logoBase64', 150000) &&
-        isOptStr(data, 'signatureBase64', 150000) &&
-        (!('invoiceTemplate' in data) || data.invoiceTemplate in ['CLASSIC_GST', 'SIMPLE', 'PROFESSIONAL', 'MODERN']) &&
-        (!('accountMode' in data) || data.accountMode in ['SINGLE_USER', 'MULTI_USER']) &&
-        (!('subscriptionStatus' in data) || data.subscriptionStatus in ['TRIAL', 'ACTIVE', 'PENDING_MANDATE', 'EXPIRED']) &&
-        isOptIntRange(data, 'trialStartMillis', 0, 9999999999999) &&
-        isOptIntRange(data, 'trialEndMillis', 0, 9999999999999) &&
-        isOptIntRange(data, 'subscriptionExpiresMillis', 0, 9999999999999) &&
-        isOptBool(data, 'autoPayEnabled') &&
-        isOptStr(data, 'phonePeUpiId', 100) &&
-        isOptStr(data, 'mandateReferenceId', 100) &&
-        (!('paymentMode' in data) || data.paymentMode in ['PHONEPE_AUTOPAY']) &&
-        (!('memberEmails' in data) || (data.memberEmails is list && data.memberEmails.size() <= 20)) &&
-        isOptStr(data, 'uid', 128) &&
-        isOptStr(data, 'displayName', 150) &&
-        isOptStr(data, 'firmName', 150) &&
-        isOptStr(data, 'mobileNumber', 30) &&
-        (!('currentPlan' in data) || data.currentPlan in [
-          'free', 'user_1_monthly', 'user_2_monthly', 'user_3_monthly', 'user_4_monthly', 'user_5_monthly',
+        data.get('address', '') is string && data.get('address', '').size() <= 400 &&
+        data.get('city', '') is string && data.get('city', '').size() <= 100 &&
+        data.get('email', '') is string && data.get('email', '').size() <= 150 &&
+        data.get('gstin', '') is string && data.get('gstin', '').size() <= 20 &&
+        data.get('mobile', '') is string && data.get('mobile', '').size() <= 30 &&
+        data.get('firmName', '') is string && data.get('firmName', '').size() <= 150 &&
+        data.get('mobileNumber', '') is string && data.get('mobileNumber', '').size() <= 30 &&
+        data.get('displayName', '') is string && data.get('displayName', '').size() <= 150 &&
+        data.get('uid', '') is string && data.get('uid', '').size() <= 128 &&
+        data.get('logoBase64', '') is string && data.get('logoBase64', '').size() <= 150000 &&
+        data.get('signatureBase64', '') is string && data.get('signatureBase64', '').size() <= 150000 &&
+        data.get('declaration', '') is string && data.get('declaration', '').size() <= 500 &&
+        data.get('invoiceTemplate', 'CLASSIC_GST') in ['CLASSIC_GST', 'SIMPLE', 'PROFESSIONAL', 'MODERN'] &&
+        data.get('accountMode', 'SINGLE_USER') in ['SINGLE_USER', 'MULTI_USER'] &&
+        data.get('subscriptionStatus', 'TRIAL') in ['TRIAL', 'ACTIVE', 'PENDING_MANDATE', 'EXPIRED'] &&
+        data.get('currentPlan', 'free') in [
+          'free',
+          'user_1_monthly', 'user_2_monthly', 'user_3_monthly', 'user_4_monthly', 'user_5_monthly',
           'user_1_yearly', 'user_2_yearly', 'user_3_yearly', 'user_4_yearly', 'user_5_yearly'
-        ]) &&
-        (!('planStatus' in data) || data.planStatus in ['active', 'expired', 'free']) &&
-        (!('lastActive' in data) || isValidTs(data.lastActive)) &&
+        ] &&
+        data.get('planStatus', 'free') in ['active', 'expired', 'free'] &&
+        data.get('autoPayEnabled', false) is bool &&
+        data.get('memberEmails', []) is list && data.get('memberEmails', []).size() <= 20 &&
         isValidTs(data.createdAt) &&
         isValidTs(data.updatedAt);
     }
@@ -298,6 +285,35 @@ service cloud.firestore {
         isValidTs(data.updatedAt);
     }
 
+    function isValidExpense(data, userId) {
+      return data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 150 &&
+        data.category in ['RENT', 'ELECTRICITY', 'SALARY', 'TRANSPORT', 'PACKAGING', 'MAINTENANCE', 'OTHER'] &&
+        isNum(data.amount, 0.01, 999999999) &&
+        data.paymentMode in ['CASH', 'UPI', 'BANK'] &&
+        data.date is string && data.date.size() >= 1 && data.date.size() <= 30 &&
+        (!('gstInput' in data) || isNum(data.gstInput, 0, 999999999)) &&
+        isOptStr(data, 'receiptRef', 200) &&
+        isOptStr(data, 'notes', 300) &&
+        isValidTs(data.createdAt) &&
+        isValidTs(data.updatedAt);
+    }
+
+    function isValidPartyLedgerPayment(data, userId) {
+      return data.userId == userId &&
+        data.partyName is string && data.partyName.size() >= 1 && data.partyName.size() <= 150 &&
+        isOptStr(data, 'partyId', 128) &&
+        data.direction in ['RECEIVED', 'PAID_OUT'] &&
+        isNum(data.amount, 0.01, 999999999) &&
+        data.paymentMode is string && data.paymentMode.size() >= 1 && data.paymentMode.size() <= 40 &&
+        data.date is string && data.date.size() >= 1 && data.date.size() <= 30 &&
+        isOptStr(data, 'referenceInvoiceId', 128) &&
+        isOptStr(data, 'referenceInvoiceNo', 50) &&
+        isOptStr(data, 'notes', 300) &&
+        isValidTs(data.createdAt) &&
+        isValidTs(data.updatedAt);
+    }
+
     // --- GLOBAL OFFERS & PLAY BILLING SUBSCRIPTION CONTROL (ADMIN WRITE, SIGNED-IN READ) ---
 
     match /app_config/{docId} {
@@ -473,10 +489,10 @@ service cloud.firestore {
       }
 
       allow update: if isValidId(userId) &&
+        isAuthorizedUserProfileUpdate(userId, incoming().diff(existing()).affectedKeys(), existing(), incoming()) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
         hasOnlyAllowedProfileKeys(incoming()) &&
-        isAuthorizedUserProfileUpdate(userId, incoming().diff(existing()).affectedKeys(), existing(), incoming()) &&
         isValidBusinessProfile(incoming(), userId);
 
       allow delete: if isOwner(userId) && isValidId(userId);
@@ -652,6 +668,58 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['vehicleNumber', 'driverOrNote', 'updatedAt']);
 
         allow delete: if canAccessWorkspace(userId) && isValidId(vehicleId);
+      }
+
+      match /expenses/{expenseId} {
+        allow get: if canAccessWorkspace(userId) && isValidId(expenseId);
+        allow list: if canAccessWorkspace(userId);
+
+        allow create: if canAccessWorkspace(userId) &&
+          isValidId(expenseId) &&
+          incoming().keys().hasAll(['userId', 'title', 'category', 'amount', 'paymentMode', 'date', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly([
+            'userId', 'title', 'category', 'amount', 'paymentMode', 'date',
+            'gstInput', 'receiptRef', 'notes', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidExpense(incoming(), userId);
+
+        allow update: if canAccessWorkspace(userId) &&
+          isValidId(expenseId) &&
+          isValidExpense(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'category', 'amount', 'paymentMode', 'date',
+            'gstInput', 'receiptRef', 'notes', 'updatedAt'
+          ]);
+
+        allow delete: if canAccessWorkspace(userId) && isValidId(expenseId);
+      }
+
+      match /party_payments/{paymentId} {
+        allow get: if canAccessWorkspace(userId) && isValidId(paymentId);
+        allow list: if canAccessWorkspace(userId);
+
+        allow create: if canAccessWorkspace(userId) &&
+          isValidId(paymentId) &&
+          incoming().keys().hasAll(['userId', 'partyName', 'direction', 'amount', 'paymentMode', 'date', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly([
+            'userId', 'partyName', 'partyId', 'direction', 'amount', 'paymentMode',
+            'date', 'referenceInvoiceId', 'referenceInvoiceNo', 'notes', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidPartyLedgerPayment(incoming(), userId);
+
+        allow update: if canAccessWorkspace(userId) &&
+          isValidId(paymentId) &&
+          isValidPartyLedgerPayment(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'partyName', 'partyId', 'direction', 'amount', 'paymentMode',
+            'date', 'referenceInvoiceId', 'referenceInvoiceNo', 'notes', 'updatedAt'
+          ]);
+
+        allow delete: if canAccessWorkspace(userId) && isValidId(paymentId);
       }
     }
   }

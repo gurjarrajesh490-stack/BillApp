@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddShoppingCart
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
@@ -33,6 +34,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,6 +44,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -82,6 +85,7 @@ fun InventoryScreen(
     onDeleteItem: (String) -> Unit,
     onDeleteMovement: (String) -> Unit = {},
     onClearLedger: () -> Unit = {},
+    onQuickStockIn: (InventoryItem, Double, Double?, String) -> Unit = { _, _, _, _ -> },
 ) {
     var selectedTab by remember { mutableStateOf(0) } // 0 = Stock Items, 1 = Auto Ledger
     var searchQuery by remember { mutableStateOf("") }
@@ -90,6 +94,8 @@ fun InventoryScreen(
     var editingItem by remember { mutableStateOf<InventoryItem?>(null) }
     var showItemDialog by remember { mutableStateOf(false) }
     var adjustingItem by remember { mutableStateOf<InventoryItem?>(null) }
+    var showQuickStockInDialog by remember { mutableStateOf(false) }
+    var quickStockInPreselected by remember { mutableStateOf<InventoryItem?>(null) }
     var showClearLedgerConfirm by remember { mutableStateOf(false) }
 
     val allItems = (inventoryState as? UiState.Success)?.data ?: emptyList()
@@ -131,7 +137,7 @@ fun InventoryScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text("Inventory & Auto Stock", style = MaterialTheme.typography.headlineSmall)
                     Text(
                         text = "${allItems.size} items • Value ${IndianGstCalculator.formatIndianCurrency(totalValue)}",
@@ -139,16 +145,33 @@ fun InventoryScreen(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                Button(
-                    onClick = {
-                        editingItem = null
-                        showItemDialog = true
-                    },
-                    modifier = Modifier.testTag("add_inventory_item_button"),
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Add Item")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (allItems.isNotEmpty()) {
+                        FilledTonalButton(
+                            onClick = {
+                                quickStockInPreselected = null
+                                showQuickStockInDialog = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.testTag("quick_stock_in_button"),
+                        ) {
+                            Icon(Icons.Filled.AddShoppingCart, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Stock In")
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            editingItem = null
+                            showItemDialog = true
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.testTag("add_inventory_item_button"),
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add")
+                    }
                 }
             }
 
@@ -229,6 +252,10 @@ fun InventoryScreen(
                             items(filteredItems, key = { it.id }) { item ->
                                 InventoryItemCard(
                                     item = item,
+                                    onQuickStockIn = {
+                                        quickStockInPreselected = item
+                                        showQuickStockInDialog = true
+                                    },
                                     onAdjust = { adjustingItem = item },
                                     onEdit = {
                                         editingItem = item
@@ -350,11 +377,24 @@ fun InventoryScreen(
             },
         )
     }
+
+    if (showQuickStockInDialog && allItems.isNotEmpty()) {
+        QuickStockInDialog(
+            items = allItems,
+            preselected = quickStockInPreselected,
+            onDismiss = { showQuickStockInDialog = false },
+            onConfirm = { item, qty, cost, note ->
+                showQuickStockInDialog = false
+                onQuickStockIn(item, qty, cost, note)
+            },
+        )
+    }
 }
 
 @Composable
 private fun InventoryItemCard(
     item: InventoryItem,
+    onQuickStockIn: () -> Unit,
     onAdjust: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -376,6 +416,12 @@ private fun InventoryItemCard(
         isLow -> MaterialTheme.colorScheme.onSecondaryContainer
         else -> MaterialTheme.colorScheme.onTertiaryContainer
     }
+    val unitProfit = if (item.saleRate > 0.0) IndianGstCalculator.round2(item.saleRate - item.purchaseRate) else 0.0
+    val unitMarginPct = if (item.saleRate > 0.0 && item.purchaseRate > 0.0) {
+        IndianGstCalculator.round2((unitProfit / item.saleRate) * 100.0)
+    } else {
+        null
+    }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -389,13 +435,36 @@ private fun InventoryItemCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(item.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "HSN: ${item.hsnSac.ifBlank { "-" }} • GST ${item.gstRate.toInt()}% • Sale ₹${IndianGstCalculator.formatIndianCurrency(item.saleRate, false)}/${item.unit}",
+                        text = "HSN: ${item.hsnSac.ifBlank { "-" }} • GST ${item.gstRate.toInt()}%",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Sell ₹${IndianGstCalculator.formatIndianCurrency(item.saleRate, false)}",
+                            style = MonoCodeStyle.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = "Cost ₹${IndianGstCalculator.formatIndianCurrency(item.purchaseRate, false)}",
+                            style = MonoCodeStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (unitMarginPct != null) {
+                            Text(
+                                text = "(${if (unitProfit >= 0) "+" else ""}${String.format(Locale.US, "%.0f", unitMarginPct)}%)",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (unitProfit >= 0) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
@@ -412,11 +481,23 @@ private fun InventoryItemCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                OutlinedButton(
-                    onClick = onAdjust,
-                    modifier = Modifier.height(40.dp).testTag("adjust_stock_button_${item.name}"),
-                ) {
-                    Text("Adjust Stock (+/-)")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilledTonalButton(
+                        onClick = onQuickStockIn,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(38.dp).testTag("stock_in_card_button_${item.name}"),
+                    ) {
+                        Icon(Icons.Filled.AddShoppingCart, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Stock In", style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = onAdjust,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(38.dp).testTag("adjust_stock_button_${item.name}"),
+                    ) {
+                        Text("Adjust (+/-)", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
                 Row {
                     IconButton(onClick = onEdit) {
@@ -637,19 +718,50 @@ private fun InventoryItemEditorDialog(
                     OutlinedTextField(
                         value = saleRateText,
                         onValueChange = { saleRateText = it },
-                        label = { Text("Sale Rate (₹)") },
+                        label = { Text("Selling Price (₹)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).testTag("inv_sale_rate_input"),
                     )
                     OutlinedTextField(
                         value = purchaseRateText,
                         onValueChange = { purchaseRateText = it },
-                        label = { Text("Purchase Rate") },
+                        label = { Text("Purchase Cost (₹)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).testTag("inv_purchase_cost_input"),
                     )
+                }
+                val parsedSell = saleRateText.toDoubleOrNull() ?: 0.0
+                val parsedCost = purchaseRateText.toDoubleOrNull() ?: 0.0
+                if (parsedSell > 0.0) {
+                    val unitProfit = IndianGstCalculator.round2(parsedSell - parsedCost)
+                    val marginPct = if (parsedSell > 0.0) IndianGstCalculator.round2((unitProfit / parsedSell) * 100.0) else 0.0
+                    val isPositive = unitProfit >= 0.0
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isPositive) {
+                            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Unit Profit Margin",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            Text(
+                                text = "${if (unitProfit < 0) "-" else "+"}₹${IndianGstCalculator.formatIndianCurrency(kotlin.math.abs(unitProfit))} (${String.format(Locale.US, "%.1f", marginPct)}%)",
+                                style = MonoCodeStyle.copy(fontWeight = FontWeight.Bold),
+                                color = if (isPositive) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -692,6 +804,134 @@ private fun InventoryItemEditorDialog(
                 modifier = Modifier.testTag("save_inv_item_button"),
             ) {
                 Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun QuickStockInDialog(
+    items: List<InventoryItem>,
+    preselected: InventoryItem?,
+    onDismiss: () -> Unit,
+    onConfirm: (InventoryItem, Double, Double?, String) -> Unit,
+) {
+    var selectedItem by remember(preselected, items) {
+        mutableStateOf(preselected ?: items.first())
+    }
+    var qtyText by remember { mutableStateOf("") }
+    var purchaseCostText by remember(selectedItem) {
+        mutableStateOf(
+            selectedItem.purchaseRate.takeIf { it > 0.0 }?.let {
+                if (it % 1.0 == 0.0) it.toLong().toString() else String.format(Locale.US, "%.2f", it)
+            }.orEmpty(),
+        )
+    }
+    var supplierNote by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Stock In / Purchase Entry") },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (preselected == null) {
+                    Text(
+                        text = "Select Item",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items.forEach { item ->
+                            FilterChip(
+                                selected = selectedItem.id == item.id,
+                                onClick = { selectedItem = item },
+                                label = { Text(item.name) },
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "${selectedItem.name} • Current Stock: ${IndianGstCalculator.formatQty(selectedItem.currentStock)} ${selectedItem.unit}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = qtyText,
+                        onValueChange = {
+                            qtyText = it
+                            errorMsg = null
+                        },
+                        label = { Text("Qty Added (${selectedItem.unit}) *") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("stock_in_qty_input"),
+                    )
+                    OutlinedTextField(
+                        value = purchaseCostText,
+                        onValueChange = { purchaseCostText = it },
+                        label = { Text("Purchase Cost (₹)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("stock_in_cost_input"),
+                    )
+                }
+
+                OutlinedTextField(
+                    value = supplierNote,
+                    onValueChange = { supplierNote = it },
+                    label = { Text("Supplier / Purchase Note") },
+                    placeholder = { Text("e.g., Supplier name, vehicle no., bill ref") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("stock_in_note_input"),
+                )
+
+                val addQty = qtyText.toDoubleOrNull() ?: 0.0
+                if (addQty > 0.0) {
+                    val newStock = IndianGstCalculator.round3(selectedItem.currentStock + addQty)
+                    Text(
+                        text = "New Stock Balance: ${IndianGstCalculator.formatQty(newStock)} ${selectedItem.unit}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
+
+                if (errorMsg != null) {
+                    Text(
+                        text = errorMsg.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val q = qtyText.trim().toDoubleOrNull() ?: 0.0
+                    if (q <= 0.0) {
+                        errorMsg = "Please enter a quantity greater than 0."
+                    } else {
+                        val cost = purchaseCostText.trim().toDoubleOrNull()?.takeIf { it >= 0.0 }
+                        onConfirm(selectedItem, q, cost, supplierNote.trim())
+                    }
+                },
+                modifier = Modifier.testTag("confirm_quick_stock_in_button"),
+            ) {
+                Text("Add Stock")
             }
         },
         dismissButton = {

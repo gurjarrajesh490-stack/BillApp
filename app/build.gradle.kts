@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.khatabill.prokxb"
     minSdk = 24
     targetSdk = 36
-    versionCode = 17
-    versionName = "2.6"
+    versionCode = 22
+    versionName = "3.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

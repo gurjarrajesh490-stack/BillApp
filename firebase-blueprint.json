@@ -258,6 +258,45 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "accountMode", "teamUserCount", "monthlyAmount", "paymentMode", "mandateReferenceId", "status", "billingCycleDays", "createdAt", "updatedAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Daily or monthly business operating expense used in Monthly Reports and Profit & Loss calculations.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "title": { "type": "string", "description": "Expense title or description" },
+        "category": { "type": "string", "enum": ["RENT", "ELECTRICITY", "SALARY", "TRANSPORT", "PACKAGING", "MAINTENANCE", "OTHER"], "description": "Operating expense category" },
+        "amount": { "type": "number", "description": "Expense amount in INR" },
+        "paymentMode": { "type": "string", "enum": ["CASH", "UPI", "BANK"], "description": "Payment method" },
+        "date": { "type": "string", "description": "Expense date in dd/MM/yyyy format" },
+        "gstInput": { "type": "number", "description": "Optional GST Input Tax Credit amount in INR" },
+        "receiptRef": { "type": "string", "description": "Optional receipt/bill number or reference link" },
+        "notes": { "type": "string", "description": "Optional notes" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "title", "category", "amount", "paymentMode", "date", "createdAt", "updatedAt"]
+    },
+    "PartyLedgerPayment": {
+      "title": "PartyLedgerPayment",
+      "description": "Customer or supplier partial/full payment entry tracked in Khata (Ledger) to settle pending dues (Udhaar).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "partyName": { "type": "string", "description": "Customer or supplier name" },
+        "partyId": { "type": "string", "description": "Optional party document ID" },
+        "direction": { "type": "string", "enum": ["RECEIVED", "PAID_OUT"], "description": "RECEIVED from customer or PAID_OUT to supplier" },
+        "amount": { "type": "number", "description": "Payment amount in INR" },
+        "paymentMode": { "type": "string", "description": "Payment mode (CASH, UPI, BANK, CARD, OTHER)" },
+        "date": { "type": "string", "description": "Payment date in dd/MM/yyyy format" },
+        "referenceInvoiceId": { "type": "string", "description": "Optional linked invoice ID" },
+        "referenceInvoiceNo": { "type": "string", "description": "Optional linked invoice number" },
+        "notes": { "type": "string", "description": "Optional payment notes" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "partyName", "direction", "amount", "paymentMode", "date", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -304,6 +343,14 @@
     "/users/{userId}/vehicles/{vehicleId}": {
       "schema": { "$ref": "#/entities/SavedVehicle" },
       "description": "Owner-scoped saved transport vehicles (Gadi numbers)."
+    },
+    "/users/{userId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Owner-scoped daily and monthly operating expenses for P&L and Monthly Reports."
+    },
+    "/users/{userId}/party_payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/PartyLedgerPayment" },
+      "description": "Owner-scoped customer/supplier Khata (udhaar) partial and full payment settlements."
     }
   }
 }

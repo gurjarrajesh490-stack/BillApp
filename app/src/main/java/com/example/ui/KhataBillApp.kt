@@ -88,26 +88,39 @@ import com.example.data.LocalBillingStore
 import com.example.data.SyncedBillingDataStore
 import com.example.firebase.onGoogleSignInClicked
 import com.example.firebase.signOut
+import com.example.security.AppSecurityManager
 import com.example.model.BillType
+import java.io.File
 import com.example.model.BusinessProfile
 import com.example.model.Invoice
+import com.example.model.MonthlyReportSnapshot
 import com.example.model.Party
 import com.example.model.PaymentStatus
+import com.example.model.ReportDateFilter
 import com.example.model.UiState
 import com.example.ui.components.AppReferDialog
+import com.example.ui.components.CaQuickShareBottomSheet
 import com.example.ui.components.CompleteBusinessProfileCard
+import com.example.ui.components.ExpiredMembershipGateScreen
+import com.example.ui.components.MembershipCheckingPlaceholder
 import com.example.ui.components.MultiUserSubscriptionSection
 import com.example.ui.screens.AdminPanelScreen
 import com.example.ui.screens.BillsScreen
 import com.example.ui.screens.BulkUploadScreen
 import com.example.ui.screens.CustomersScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.ExpensesScreen
 import com.example.ui.screens.InventoryScreen
 import com.example.ui.screens.InvoiceEditorScreen
 import com.example.ui.screens.InvoiceTemplatesScreen
 import com.example.ui.screens.ProfilePartiesScreen
+import com.example.ui.screens.ReportsAnalyticsScreen
 import com.example.ui.screens.TaxInvoicePreviewScreen
 import com.example.util.BackupRestoreManager
+import com.example.util.CaShareExporter
+import com.example.util.MembershipAccessState
+import com.example.util.MonthlyReportCalculator
+import com.example.util.MonthlyReportExporter
 import com.example.viewmodel.KhataBillViewModel
 import com.google.firebase.firestore.FirebaseFirestore
 
@@ -128,6 +141,8 @@ private sealed interface SubScreen {
     data object BulkUpload : SubScreen
     data object Plans : SubScreen
     data object AdminPanel : SubScreen
+    data class Reports(val initialTab: Int = 0) : SubScreen
+    data object Expenses : SubScreen
     data class InvoiceTemplates(val returnToInvoiceId: String? = null) : SubScreen
     data class PreviewInvoice(val invoiceId: String) : SubScreen
     data class EditInvoice(
@@ -191,6 +206,8 @@ fun KhataBillApp(
     val inventoryState by viewModel.inventoryState.collectAsStateWithLifecycle()
     val partiesState by viewModel.partiesState.collectAsStateWithLifecycle()
     val movementsState by viewModel.stockMovementsState.collectAsStateWithLifecycle()
+    val expensesState by viewModel.expensesState.collectAsStateWithLifecycle()
+    val partyPaymentsState by viewModel.partyPaymentsState.collectAsStateWithLifecycle()
     val bulkState by viewModel.bulkState.collectAsStateWithLifecycle()
     val aiSmartScanEnabled by viewModel.aiSmartScanEnabled.collectAsStateWithLifecycle()
     val savedShippingAddresses by viewModel.savedShippingAddresses.collectAsStateWithLifecycle()
@@ -205,6 +222,9 @@ fun KhataBillApp(
     val registeredUsersDirectory by viewModel.registeredUsersDirectory.collectAsStateWithLifecycle()
     val teamMembers by viewModel.teamMembers.collectAsStateWithLifecycle()
     val sharedWorkspaces by viewModel.sharedWorkspaces.collectAsStateWithLifecycle()
+    val membershipAccessState by viewModel.membershipAccessState.collectAsStateWithLifecycle()
+    val periodReportsCache by viewModel.periodReportsCache.collectAsStateWithLifecycle()
+    val reportLoading by viewModel.reportLoading.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
 
@@ -220,7 +240,38 @@ fun KhataBillApp(
     var subScreen by remember { mutableStateOf<SubScreen>(SubScreen.None) }
     var showBackupOptionsDialog by remember { mutableStateOf(false) }
     var showReferDialog by remember { mutableStateOf(false) }
+    var showDashboardCaShareSheet by remember { mutableStateOf(false) }
     var isSigningInWithGoogle by remember { mutableStateOf(false) }
+
+    val isMembershipActive = membershipAccessState is MembershipAccessState.Active
+    val isMembershipExpired = membershipAccessState is MembershipAccessState.Expired
+
+    val openProtectedSubScreen: (SubScreen) -> Unit = { target ->
+        if (isMembershipActive) {
+            subScreen = target
+        } else {
+            subScreen = SubScreen.Plans
+            viewModel.showMessage("Membership expired. Renew your plan to unlock billing, reports & CA exports.")
+        }
+    }
+
+    // Automatically route away from protected sub-screens & close CA sheet if membership expires
+    LaunchedEffect(isMembershipExpired, subScreen) {
+        if (isMembershipExpired) {
+            showDashboardCaShareSheet = false
+            when (subScreen) {
+                is SubScreen.EditInvoice,
+                SubScreen.BulkUpload,
+                is SubScreen.Reports,
+                SubScreen.Expenses,
+                is SubScreen.PreviewInvoice,
+                -> {
+                    subScreen = SubScreen.Plans
+                }
+                else -> Unit
+            }
+        }
+    }
 
     val triggerGoogleSignIn: () -> Unit = {
         if (!isSigningInWithGoogle) {
@@ -275,6 +326,60 @@ fun KhataBillApp(
     val invoicesList = (invoicesState as? UiState.Success)?.data ?: emptyList()
     val inventoryList = (inventoryState as? UiState.Success)?.data ?: emptyList()
     val partiesList = (partiesState as? UiState.Success)?.data ?: emptyList()
+    val expensesList = (expensesState as? UiState.Success)?.data ?: emptyList()
+    val partyPaymentsList = (partyPaymentsState as? UiState.Success)?.data ?: emptyList()
+    val partyLedgersList = remember(partiesList, invoicesList, partyPaymentsList) {
+        MonthlyReportCalculator.computePartyLedgers(partiesList, invoicesList, partyPaymentsList)
+    }
+
+    var pendingReportCsv by remember { mutableStateOf<MonthlyReportSnapshot?>(null) }
+    val createReportCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv"),
+        onResult = { uri ->
+            val snapshot = pendingReportCsv
+            pendingReportCsv = null
+            if (uri != null && snapshot != null) {
+                MonthlyReportExporter.saveCsvToUri(context, uri, snapshot, activeProfile)
+                    .onSuccess { viewModel.showMessage("Monthly report CSV saved!") }
+                    .onFailure { err -> viewModel.showMessage(err.localizedMessage ?: "Failed to save CSV") }
+            }
+        },
+    )
+
+    var pendingCaPackCsv by remember { mutableStateOf<MonthlyReportSnapshot?>(null) }
+    val createCaPackCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv"),
+        onResult = { uri ->
+            val snapshot = pendingCaPackCsv
+            pendingCaPackCsv = null
+            if (uri != null && snapshot != null) {
+                CaShareExporter.saveCaPackCsvToUri(
+                    context = context,
+                    uri = uri,
+                    report = snapshot,
+                    profile = activeProfile,
+                    inventory = inventoryList,
+                    partyLedgers = partyLedgersList,
+                )
+                    .onSuccess { viewModel.showMessage("Complete CA Excel/CSV Pack saved!") }
+                    .onFailure { err -> viewModel.showMessage(err.localizedMessage ?: "Failed to save CA Pack") }
+            }
+        },
+    )
+
+    var pendingTallyXmlReport by remember { mutableStateOf<MonthlyReportSnapshot?>(null) }
+    val createTallyXmlLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/xml"),
+        onResult = { uri ->
+            val snapshot = pendingTallyXmlReport
+            pendingTallyXmlReport = null
+            if (uri != null && snapshot != null) {
+                CaShareExporter.saveTallyXmlToUri(context, uri, snapshot, activeProfile)
+                    .onSuccess { viewModel.showMessage("Tally XML exported successfully!") }
+                    .onFailure { err -> viewModel.showMessage(err.localizedMessage ?: "Failed to export Tally XML") }
+            }
+        },
+    )
 
     var billsSelectedCount by remember { mutableStateOf(0) }
 
@@ -503,6 +608,60 @@ fun KhataBillApp(
                 subScreen = SubScreen.None
             }
         }
+        is SubScreen.Reports -> {
+            if (!isMembershipActive) {
+                subScreen = SubScreen.Plans
+            } else {
+                ReportsAnalyticsScreen(
+                    profile = activeProfile,
+                    invoices = invoicesList,
+                    inventory = inventoryList,
+                    expensesState = expensesState,
+                    partyPayments = partyPaymentsList,
+                    busy = busy,
+                    initialTab = active.initialTab,
+                    partyLedgers = partyLedgersList,
+                    periodReportsCache = periodReportsCache,
+                    reportLoading = reportLoading,
+                    onLoadPeriodReport = { f, y, m -> viewModel.loadPeriodReport(f, y, m) },
+                    onSaveExpense = { exp, done -> viewModel.saveExpense(exp, done) },
+                    onDeleteExpense = { viewModel.deleteExpense(it) },
+                    onRequestSaveCsv = { snapshot ->
+                        pendingReportCsv = snapshot
+                        createReportCsvLauncher.launch(MonthlyReportExporter.defaultCsvFileName(snapshot.periodLabel))
+                    },
+                    onRequestSaveCaPackCsv = { snapshot ->
+                        pendingCaPackCsv = snapshot
+                        createCaPackCsvLauncher.launch(CaShareExporter.defaultCaPackCsvFileName(snapshot.periodLabel))
+                    },
+                    onRequestSaveTallyXml = { snapshot ->
+                        pendingTallyXmlReport = snapshot
+                        createTallyXmlLauncher.launch(CaShareExporter.defaultTallyXmlFileName(snapshot.periodLabel))
+                    },
+                    onOpenInventory = {
+                        subScreen = SubScreen.None
+                        currentTab = MainTab.INVENTORY
+                    },
+                    onShowMessage = viewModel::showMessage,
+                    onBack = { subScreen = SubScreen.None },
+                )
+                return
+            }
+        }
+        SubScreen.Expenses -> {
+            if (!isMembershipActive) {
+                subScreen = SubScreen.Plans
+            } else {
+                ExpensesScreen(
+                    expensesState = expensesState,
+                    busy = busy,
+                    onSaveExpense = { exp, done -> viewModel.saveExpense(exp, done) },
+                    onDeleteExpense = { viewModel.deleteExpense(it) },
+                    onBack = { subScreen = SubScreen.None },
+                )
+                return
+            }
+        }
         SubScreen.None -> Unit
     }
 
@@ -513,9 +672,9 @@ fun KhataBillApp(
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             floatingActionButton = {
-                if (currentTab == MainTab.BILLS && billsSelectedCount == 0) {
+                if (currentTab == MainTab.BILLS && billsSelectedCount == 0 && isMembershipActive) {
                     ExtendedFloatingActionButton(
-                        onClick = { subScreen = SubScreen.EditInvoice(null, BillType.SALE) },
+                        onClick = { openProtectedSubScreen(SubScreen.EditInvoice(null, BillType.SALE)) },
                         icon = { Icon(Icons.Filled.Add, contentDescription = null) },
                         text = { Text(stringResource(R.string.dashboard_fab_new_invoice)) },
                         containerColor = MaterialTheme.colorScheme.primary,
@@ -608,7 +767,17 @@ fun KhataBillApp(
                     }
 
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    when (currentTab) {
+                    val gateActiveTab = currentTab != MainTab.PROFILE
+                    if (gateActiveTab && membershipAccessState is MembershipAccessState.Expired) {
+                        ExpiredMembershipGateScreen(
+                            expiredState = membershipAccessState as MembershipAccessState.Expired,
+                            onRenewMembership = { subScreen = SubScreen.Plans },
+                            onOpenSettings = { currentTab = MainTab.PROFILE },
+                            onRestorePurchases = { viewModel.restorePlayPurchases() },
+                        )
+                    } else if (gateActiveTab && membershipAccessState is MembershipAccessState.Checking) {
+                        MembershipCheckingPlaceholder()
+                    } else when (currentTab) {
                         MainTab.DASHBOARD -> {
                             val showQuickProfileCard = isCloudSignedIn &&
                                 viewModel.isWorkspaceOwner &&
@@ -674,12 +843,12 @@ fun KhataBillApp(
                                         profileState = profileState,
                                         invoicesState = invoicesState,
                                         inventoryState = inventoryState,
-                                        onNewSaleBill = { subScreen = SubScreen.EditInvoice(null, BillType.SALE) },
-                                        onNewPurchaseBill = { subScreen = SubScreen.EditInvoice(null, BillType.PURCHASE) },
-                                        onOpenBulkUpload = { subScreen = SubScreen.BulkUpload },
+                                        onNewSaleBill = { openProtectedSubScreen(SubScreen.EditInvoice(null, BillType.SALE)) },
+                                        onNewPurchaseBill = { openProtectedSubScreen(SubScreen.EditInvoice(null, BillType.PURCHASE)) },
+                                        onOpenBulkUpload = { openProtectedSubScreen(SubScreen.BulkUpload) },
                                         onOpenInventory = { currentTab = MainTab.INVENTORY },
                                         onOpenProfile = { currentTab = MainTab.PROFILE },
-                                        onOpenInvoice = { inv -> subScreen = SubScreen.PreviewInvoice(inv.id) },
+                                        onOpenInvoice = { inv -> openProtectedSubScreen(SubScreen.PreviewInvoice(inv.id)) },
                                         onOpenAllBills = { currentTab = MainTab.BILLS },
                                         onBackupData = triggerBackupData,
                                         onRestoreBackup = triggerRestoreBackup,
@@ -693,6 +862,16 @@ fun KhataBillApp(
                                         onReferApp = { showReferDialog = true },
                                         currentPlanLabel = billingEntitlement.statusTitle,
                                         onOpenPlans = { subScreen = SubScreen.Plans },
+                                        expensesState = expensesState,
+                                        onOpenReports = { initialTab -> openProtectedSubScreen(SubScreen.Reports(initialTab)) },
+                                        onOpenExpenses = { openProtectedSubScreen(SubScreen.Expenses) },
+                                        onOpenCaQuickShare = {
+                                            if (isMembershipActive) {
+                                                showDashboardCaShareSheet = true
+                                            } else {
+                                                subScreen = SubScreen.Plans
+                                            }
+                                        },
                                     )
                                 }
                             }
@@ -701,10 +880,10 @@ fun KhataBillApp(
                         MainTab.BILLS -> BillsScreen(
                             invoicesState = invoicesState,
                             profile = activeProfile,
-                            onOpenInvoice = { inv -> subScreen = SubScreen.PreviewInvoice(inv.id) },
-                            onCreateSale = { subScreen = SubScreen.EditInvoice(null, BillType.SALE) },
-                            onCreatePurchase = { subScreen = SubScreen.EditInvoice(null, BillType.PURCHASE) },
-                            onOpenBulkUpload = { subScreen = SubScreen.BulkUpload },
+                            onOpenInvoice = { inv -> openProtectedSubScreen(SubScreen.PreviewInvoice(inv.id)) },
+                            onCreateSale = { openProtectedSubScreen(SubScreen.EditInvoice(null, BillType.SALE)) },
+                            onCreatePurchase = { openProtectedSubScreen(SubScreen.EditInvoice(null, BillType.PURCHASE)) },
+                            onOpenBulkUpload = { openProtectedSubScreen(SubScreen.BulkUpload) },
                             onShowMessage = viewModel::showMessage,
                             onSelectionCountChanged = { billsSelectedCount = it },
                             onDeleteInvoices = { list -> viewModel.deleteInvoices(list) },
@@ -720,12 +899,21 @@ fun KhataBillApp(
                                 } else {
                                     BillType.SALE
                                 }
-                                subScreen = SubScreen.EditInvoice(
-                                    invoice = null,
-                                    defaultType = billType,
-                                    initialCustomer = customer,
+                                openProtectedSubScreen(
+                                    SubScreen.EditInvoice(
+                                        invoice = null,
+                                        defaultType = billType,
+                                        initialCustomer = customer,
+                                    ),
                                 )
                             },
+                            invoices = invoicesList,
+                            partyPayments = partyPaymentsList,
+                            busy = busy,
+                            onRecordPartyPayment = { payment, linkedInv, done ->
+                                viewModel.savePartyPayment(payment, linkedInv, done)
+                            },
+                            onDeletePartyPayment = { viewModel.deletePartyPayment(it) },
                         )
 
                         MainTab.INVENTORY -> InventoryScreen(
@@ -736,6 +924,9 @@ fun KhataBillApp(
                             onDeleteItem = { viewModel.deleteInventoryItem(it) },
                             onDeleteMovement = { viewModel.deleteStockMovement(it) },
                             onClearLedger = { viewModel.clearAllStockMovements() },
+                            onQuickStockIn = { item, qty, cost, note ->
+                                viewModel.quickStockIn(item, qty, cost, note)
+                            },
                         )
 
                         MainTab.PROFILE -> ProfilePartiesScreen(
@@ -750,19 +941,22 @@ fun KhataBillApp(
                             aiSmartScanEnabled = aiSmartScanEnabled,
                             onToggleAiSmartScan = viewModel::setAiSmartScanEnabled,
                             onQuickTriggerAiScan = {
-                                subScreen = SubScreen.EditInvoice(
-                                    invoice = null,
-                                    defaultType = BillType.SALE,
-                                    openAiScanOnStart = true,
+                                openProtectedSubScreen(
+                                    SubScreen.EditInvoice(
+                                        invoice = null,
+                                        defaultType = BillType.SALE,
+                                        openAiScanOnStart = true,
+                                    ),
                                 )
                             },
-                            onOpenBulkUpload = { subScreen = SubScreen.BulkUpload },
+                            onOpenBulkUpload = { openProtectedSubScreen(SubScreen.BulkUpload) },
                             onOpenBulkPdfExport = { currentTab = MainTab.BILLS },
                             onSaveProfile = { viewModel.saveProfile(it) },
                             onSaveParty = { viewModel.saveParty(it) },
                             onDeleteParty = { viewModel.deleteParty(it) },
                             onSignInWithGoogle = triggerGoogleSignIn,
                             onSignOut = {
+                                runCatching { File(context.cacheDir, "exports").deleteRecursively() }
                                 signOut(
                                     credentialManager = credentialManager,
                                     scope = scope,
@@ -821,6 +1015,8 @@ fun KhataBillApp(
                             },
                             onDeleteAccount = {
                                 viewModel.deleteAccountAndData {
+                                    runCatching { File(context.cacheDir, "exports").deleteRecursively() }
+                                    AppSecurityManager.getInstance(context).resetPinOnSignOut()
                                     signOut(
                                         credentialManager = credentialManager,
                                         scope = scope,
@@ -902,6 +1098,31 @@ fun KhataBillApp(
             userId = currentUserId,
             onDismiss = { showReferDialog = false },
             onShowMessage = viewModel::showMessage,
+        )
+    }
+
+    if (showDashboardCaShareSheet && isMembershipActive) {
+        CaQuickShareBottomSheet(
+            profile = activeProfile,
+            invoices = invoicesList,
+            inventory = inventoryList,
+            expenses = expensesList,
+            partyPayments = partyPaymentsList,
+            partyLedgers = partyLedgersList,
+            periodReportsCache = periodReportsCache,
+            onEnsureMonthLoaded = { year, month ->
+                viewModel.loadPeriodReport(ReportDateFilter.CUSTOM_MONTH, year, month)
+            },
+            onDownloadCsv = { snapshot ->
+                pendingCaPackCsv = snapshot
+                createCaPackCsvLauncher.launch(CaShareExporter.defaultCaPackCsvFileName(snapshot.periodLabel))
+            },
+            onDownloadTallyXml = { snapshot ->
+                pendingTallyXmlReport = snapshot
+                createTallyXmlLauncher.launch(CaShareExporter.defaultTallyXmlFileName(snapshot.periodLabel))
+            },
+            onShowMessage = viewModel::showMessage,
+            onDismiss = { showDashboardCaShareSheet = false },
         )
     }
 }

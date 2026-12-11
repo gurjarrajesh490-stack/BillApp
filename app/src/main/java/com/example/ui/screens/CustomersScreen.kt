@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Close
@@ -52,6 +53,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -60,6 +64,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -74,9 +79,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.model.Invoice
 import com.example.model.Party
+import com.example.model.PartyLedgerPayment
 import com.example.model.PartyType
 import com.example.model.UiState
+import com.example.ui.components.PartyKhataLedgerContent
 import com.example.ui.theme.MonoCodeStyle
 
 private enum class CustomerFilter(val label: String) {
@@ -93,9 +101,15 @@ fun CustomersScreen(
     onSaveCustomer: (Party) -> Unit,
     onDeleteCustomer: (String) -> Unit,
     onCreateInvoiceForCustomer: (Party) -> Unit,
+    invoices: List<Invoice> = emptyList(),
+    partyPayments: List<PartyLedgerPayment> = emptyList(),
+    busy: Boolean = false,
+    onRecordPartyPayment: (PartyLedgerPayment, Invoice?, () -> Unit) -> Unit = { _, _, done -> done() },
+    onDeletePartyPayment: (String) -> Unit = {},
 ) {
     val customers = (partiesState as? UiState.Success)?.data ?: emptyList()
 
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Customers Directory, 1 = Khata / Ledger
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(CustomerFilter.ALL) }
     var showEditorDialog by remember { mutableStateOf(false) }
@@ -185,13 +199,34 @@ fun CustomersScreen(
                     .fillMaxSize()
                     .widthIn(max = 840.dp),
             ) {
-                // Search & Filter Header
+                // Search & Tab Switcher Header
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        SegmentedButton(
+                            selected = activeTab == 0,
+                            onClick = { activeTab = 0 },
+                            shape = SegmentedButtonDefaults.itemShape(0, 2),
+                            icon = { Icon(Icons.Filled.People, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.testTag("customers_tab_directory"),
+                        ) {
+                            Text("Directory (${customers.size})")
+                        }
+                        SegmentedButton(
+                            selected = activeTab == 1,
+                            onClick = { activeTab = 1 },
+                            shape = SegmentedButtonDefaults.itemShape(1, 2),
+                            icon = { Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.testTag("customers_tab_khata"),
+                        ) {
+                            Text("Khata / Ledger")
+                        }
+                    }
+
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
@@ -219,24 +254,36 @@ fun CustomersScreen(
                             .testTag("customers_search_input"),
                     )
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        CustomerFilter.entries.forEach { filter ->
-                            FilterChip(
-                                selected = activeFilter == filter,
-                                onClick = { activeFilter = filter },
-                                label = { Text(filter.label) },
-                                modifier = Modifier.testTag("customers_filter_${filter.name.lowercase()}"),
-                            )
+                    if (activeTab == 0) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CustomerFilter.entries.forEach { filter ->
+                                FilterChip(
+                                    selected = activeFilter == filter,
+                                    onClick = { activeFilter = filter },
+                                    label = { Text(filter.label) },
+                                    modifier = Modifier.testTag("customers_filter_${filter.name.lowercase()}"),
+                                )
+                            }
                         }
                     }
                 }
 
-                when (partiesState) {
+                if (activeTab == 1) {
+                    PartyKhataLedgerContent(
+                        parties = customers,
+                        invoices = invoices,
+                        partyPayments = partyPayments,
+                        searchQuery = searchQuery,
+                        busy = busy,
+                        onRecordPayment = onRecordPartyPayment,
+                        onDeletePayment = onDeletePartyPayment,
+                    )
+                } else when (partiesState) {
                     is UiState.Loading -> {
                         Box(
                             modifier = Modifier.fillMaxSize(),

@@ -25,8 +25,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCircle
+import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
@@ -38,6 +40,7 @@ import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.TrendingDown
 import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.WarningAmber
@@ -82,10 +85,13 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.BillType
 import com.example.model.BusinessProfile
+import com.example.model.Expense
 import com.example.model.InventoryItem
 import com.example.model.Invoice
 import com.example.model.PaymentStatus
+import com.example.model.ReportDateFilter
 import com.example.model.UiState
+import com.example.ui.components.CaHeaderButton
 import com.example.ui.components.GoogleProfileAvatar
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LedgerNavy
@@ -95,6 +101,7 @@ import com.example.ui.theme.MonoAmountStyle
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.SaffronAmberLight
 import com.example.util.IndianGstCalculator
+import com.example.util.MonthlyReportCalculator
 
 private data class DashboardMetrics(
     val totalSales: Double,
@@ -136,10 +143,24 @@ fun DashboardScreen(
     onReferApp: () -> Unit = {},
     currentPlanLabel: String = "Free Plan • 1 User",
     onOpenPlans: () -> Unit = {},
+    expensesState: UiState<List<Expense>> = UiState.Success(emptyList()),
+    onOpenReports: (Int) -> Unit = {},
+    onOpenExpenses: () -> Unit = {},
+    onOpenCaQuickShare: () -> Unit = {},
 ) {
     val profile = (profileState as? UiState.Success)?.data
     val invoices = (invoicesState as? UiState.Success)?.data ?: emptyList()
     val inventory = (inventoryState as? UiState.Success)?.data ?: emptyList()
+    val expenses = (expensesState as? UiState.Success)?.data ?: emptyList()
+
+    val thisMonthReport = remember(invoices, inventory, expenses) {
+        MonthlyReportCalculator.calculateMonthlyReport(
+            invoices = invoices,
+            inventory = inventory,
+            expenses = expenses,
+            filter = ReportDateFilter.THIS_MONTH,
+        )
+    }
 
     val metrics = remember(invoices, inventory) {
         val saleBills = invoices.filter { it.billType == BillType.SALE.name }
@@ -245,6 +266,10 @@ fun DashboardScreen(
                                 }
                             }
                         }
+                        CaHeaderButton(
+                            onClick = onOpenCaQuickShare,
+                            modifier = Modifier.padding(end = 2.dp),
+                        )
                         IconButton(
                             onClick = onReferApp,
                             modifier = Modifier
@@ -447,9 +472,152 @@ fun DashboardScreen(
                     }
                 }
 
-                // Quick Shortcuts Strip (2x2 balanced grid)
+                // This Month Profit & Loss (P&L) Quick Preview Card
+                item {
+                    val isProfit = thisMonthReport.netProfit >= 0.0
+                    val pnlAccent = if (isProfit) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error
+                    val pnlBg = if (isProfit) {
+                        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                    }
+                    Card(
+                        onClick = { onOpenReports(1) },
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, pnlAccent.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth().testTag("dashboard_monthly_pnl_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = pnlBg,
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isProfit) Icons.Filled.TrendingUp else Icons.Filled.TrendingDown,
+                                            contentDescription = null,
+                                            tint = pnlAccent,
+                                            modifier = Modifier.padding(8.dp).size(18.dp),
+                                        )
+                                    }
+                                    Column {
+                                        Text(
+                                            text = "This Month P&L (${thisMonthReport.periodLabel})",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = "Tap for full Monthly Report, COGS & Profit Margins",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = "Open P&L Report",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Surface(
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text("Net Sales", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(
+                                            text = "₹${IndianGstCalculator.formatIndianCurrency(thisMonthReport.totalRevenue, false)}",
+                                            style = MonoCodeStyle.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text("Expenses", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(
+                                            text = "₹${IndianGstCalculator.formatIndianCurrency(thisMonthReport.totalOperatingExpenses, false)}",
+                                            style = MonoCodeStyle.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.error,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = pnlBg,
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text(
+                                            text = if (isProfit) "Net Profit" else "Net Loss",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = pnlAccent,
+                                        )
+                                        Text(
+                                            text = "${if (thisMonthReport.netProfit < 0) "-" else ""}₹${IndianGstCalculator.formatIndianCurrency(kotlin.math.abs(thisMonthReport.netProfit), false)}",
+                                            style = MonoCodeStyle.copy(fontWeight = FontWeight.Bold),
+                                            color = pnlAccent,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Quick Shortcuts Strip (3x2 balanced grid including Reports & Expenses)
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CompactQuickActionChip(
+                                label = stringResource(R.string.dashboard_quick_reports),
+                                icon = Icons.Filled.Analytics,
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                onClick = { onOpenReports(0) },
+                                modifier = Modifier.weight(1f).testTag("quick_reports_pnl_button"),
+                            )
+                            CompactQuickActionChip(
+                                label = stringResource(R.string.dashboard_quick_expenses),
+                                icon = Icons.Filled.AccountBalanceWallet,
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                onClick = onOpenExpenses,
+                                modifier = Modifier.weight(1f).testTag("quick_expenses_button"),
+                            )
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),

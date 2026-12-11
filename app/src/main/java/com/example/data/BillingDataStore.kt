@@ -3,9 +3,11 @@ package com.example.data
 import com.example.model.AccountMode
 import com.example.model.AppSubscriptionSettings
 import com.example.model.BusinessProfile
+import com.example.model.Expense
 import com.example.model.InventoryItem
 import com.example.model.Invoice
 import com.example.model.Party
+import com.example.model.PartyLedgerPayment
 import com.example.model.PaymentStatus
 import com.example.model.RegisteredUserEntry
 import com.example.model.SavedShippingAddress
@@ -27,6 +29,26 @@ interface BillingDataStore {
     fun observeStockMovements(userId: String): Flow<List<StockMovement>>
     fun observeShippingAddresses(userId: String): Flow<List<SavedShippingAddress>>
     fun observeVehicles(userId: String): Flow<List<SavedVehicle>>
+    fun observeExpenses(userId: String): Flow<List<Expense>>
+    fun observePartyPayments(userId: String): Flow<List<PartyLedgerPayment>>
+
+    // On-demand one-time getDocs & date-bounded queries (cost-optimized: no continuous listeners)
+    suspend fun fetchProfileOnce(userId: String): Result<BusinessProfile?>
+    suspend fun fetchInvoicesOnce(userId: String, limit: Long = 250L): Result<List<Invoice>>
+    suspend fun fetchInvoicesInDateRange(userId: String, startMillis: Long, endMillis: Long): Result<List<Invoice>>
+    suspend fun fetchInventoryOnce(userId: String): Result<List<InventoryItem>>
+    suspend fun fetchPartiesOnce(userId: String): Result<List<Party>>
+    suspend fun fetchStockMovementsOnce(userId: String, limit: Long = 250L): Result<List<StockMovement>>
+    suspend fun fetchShippingAddressesOnce(userId: String): Result<List<SavedShippingAddress>>
+    suspend fun fetchVehiclesOnce(userId: String): Result<List<SavedVehicle>>
+    suspend fun fetchExpensesOnce(userId: String, limit: Long = 250L): Result<List<Expense>>
+    suspend fun fetchExpensesInDateRange(userId: String, startMillis: Long, endMillis: Long): Result<List<Expense>>
+    suspend fun fetchPartyPaymentsOnce(userId: String, limit: Long = 250L): Result<List<PartyLedgerPayment>>
+    suspend fun fetchPartyPaymentsInDateRange(userId: String, startMillis: Long, endMillis: Long): Result<List<PartyLedgerPayment>>
+    suspend fun fetchSubscriptionConfigOnce(): Result<SubscriptionPlanConfig>
+    suspend fun fetchAppSubscriptionSettingsOnce(): Result<AppSubscriptionSettings>
+    suspend fun fetchTeamMembersOnce(userId: String): Result<List<TeamMember>>
+    suspend fun fetchSharedWorkspacesOnce(memberEmail: String): Result<List<WorkspaceLink>>
 
     fun observeSubscriptionConfig(): Flow<SubscriptionPlanConfig>
     fun observeAppSubscriptionSettings(): Flow<AppSubscriptionSettings>
@@ -77,6 +99,7 @@ interface BillingDataStore {
     suspend fun deleteVehicle(userId: String, vehicleId: String): Result<Unit>
 
     suspend fun saveInventoryItem(userId: String, item: InventoryItem): Result<String>
+    suspend fun saveInventoryItemsBatch(userId: String, items: List<InventoryItem>): Result<Int>
     suspend fun adjustStockManually(
         userId: String,
         item: InventoryItem,
@@ -84,7 +107,21 @@ interface BillingDataStore {
         note: String,
     ): Result<Unit>
 
+    suspend fun quickStockIn(
+        userId: String,
+        item: InventoryItem,
+        addQty: Double,
+        purchaseCost: Double?,
+        supplierOrNote: String,
+    ): Result<Unit>
+
     suspend fun deleteInventoryItem(userId: String, itemId: String): Result<Unit>
+
+    suspend fun saveExpense(userId: String, expense: Expense): Result<Unit>
+    suspend fun deleteExpense(userId: String, expenseId: String): Result<Unit>
+
+    suspend fun savePartyPayment(userId: String, payment: PartyLedgerPayment): Result<Unit>
+    suspend fun deletePartyPayment(userId: String, paymentId: String): Result<Unit>
 
     suspend fun saveInvoiceWithAutoStock(
         userId: String,

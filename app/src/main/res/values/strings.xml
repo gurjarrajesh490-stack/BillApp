@@ -106,4 +106,14 @@
     <string name="inventory_clear_ledger">Clear Ledger</string>
     <string name="inventory_clear_ledger_title">Clear Auto Ledger?</string>
     <string name="inventory_clear_ledger_body">Permanently delete all stock movement logs from this device and Firebase? Your current inventory stock balances will stay unchanged.</string>
+    <string name="reports_screen_title">Reports &amp; P&amp;L</string>
+    <string name="reports_export_csv">Export CSV / Excel</string>
+    <string name="reports_print_pdf">Print / Save PDF</string>
+    <string name="expenses_screen_title">Expense Manager</string>
+    <string name="expenses_add_button">Add Expense</string>
+    <string name="dashboard_quick_reports">Reports &amp; P&amp;L</string>
+    <string name="dashboard_quick_expenses">Expenses</string>
+    <string name="ca_button_label">CA</string>
+    <string name="ca_quick_share_cd">Quick share monthly summary to CA</string>
+    <string name="ca_sheet_title">Share to CA</string>
 </resources>
